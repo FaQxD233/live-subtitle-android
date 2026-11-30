@@ -33,7 +33,6 @@ import com.faqxd.livesub.android.audio.AudioCapture
 import com.faqxd.livesub.android.audio.AudioPlayer
 import com.faqxd.livesub.android.data.AppSettings
 import com.faqxd.livesub.android.gemini.GeminiClient
-import com.faqxd.livesub.android.player.SubtitlePlayerService
 import com.faqxd.livesub.android.service.CaptionOverlayView.StatusKind
 import com.faqxd.livesub.android.transcript.TranscriptRecorder
 import com.faqxd.livesub.android.transcript.TranscriptStore
@@ -240,11 +239,6 @@ class LiveTranslateService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_START -> {
-                // Live translation and the subtitle player both float over
-                // other apps: starting one stops the other.
-                if (stopService(Intent(this, SubtitlePlayerService::class.java))) {
-                    Toast.makeText(this, R.string.live_stopped_player, Toast.LENGTH_LONG).show()
-                }
                 val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, 0)
                 @Suppress("DEPRECATION")
                 val resultData: Intent? = intent.getParcelableExtra(EXTRA_RESULT_DATA)
@@ -348,9 +342,7 @@ class LiveTranslateService : Service() {
         notificationManager.cancel(NOTIF_ID)
         // Finish (and persist) the lines still in progress, and keep the run
         // for the transcript list unless it is too short or has no captions.
-        // Starting the subtitle player stops this service: a recent run it is
-        // about to play must not be dropped to make room for this one.
-        if (TranscriptStore.endSession(spare = SubtitlePlayerService.playingRecord())) {
+        if (TranscriptStore.endSession()) {
             Toast.makeText(applicationContext, R.string.transcript_kept, Toast.LENGTH_LONG).show()
         }
         scope.coroutineContext[Job]?.cancel()

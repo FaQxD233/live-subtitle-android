@@ -51,7 +51,6 @@ enum class CaptionMode(val key: String) {
  *                          for one-way translation (no direction swap).
  *  - liveDirection       — Two-way only: "a2b" outputs the target language,
  *                          "b2a" outputs the pair language.
- *  - subtitleFontSize    — Text size of the subtitle player, in sp.
  */
 data class AppSettings(
     var apiKey: String = "",
@@ -74,15 +73,6 @@ data class AppSettings(
     var overlayY: Int = Int.MIN_VALUE,
     var overlayWidth: Int = Int.MIN_VALUE,
     var overlayHeight: Int = Int.MIN_VALUE,
-    // The subtitle player's own settings, saved by their own functions. The
-    // subtitle is placed by its bottom edge (px above the screen bottom),
-    // kept for portrait and landscape apart; the control window by its
-    // top-left corner; MIN_VALUE = unset.
-    var subtitleFontSize: Int = DEFAULT_SUBTITLE_FONT_SIZE,
-    var subtitleBottomPortrait: Int = Int.MIN_VALUE,
-    var subtitleBottomLandscape: Int = Int.MIN_VALUE,
-    var playerControlsX: Int = Int.MIN_VALUE,
-    var playerControlsY: Int = Int.MIN_VALUE,
 ) {
     val normalizedTargetLanguage: String
         get() = normalizeTargetLanguage(targetLanguage)
@@ -128,16 +118,7 @@ data class AppSettings(
         const val DEFAULT_LIVE_MODEL = "gemini-3.5-live-translate-preview"
         /** Upper bound of [latestSentenceCount]. */
         const val MAX_LATEST_SENTENCES = 3
-        /** Range and default of [subtitleFontSize], in sp. */
-        const val MIN_SUBTITLE_FONT_SIZE = 12
-        const val MAX_SUBTITLE_FONT_SIZE = 40
-        const val DEFAULT_SUBTITLE_FONT_SIZE = 20
         private const val PREFS_NAME = "livebuddy_settings"
-        private const val KEY_PLAYER_HINT_SHOWN = "player_hint_shown"
-        private const val KEY_PLAYER_FOLLOW_VIDEO = "player_follow_video"
-        private const val KEY_PLAYER_SEEKABLE_APPS = "player_seekable_apps"
-        // Followed by the package name.
-        private const val KEY_PLAYER_DRAG_SAMPLES = "player_drag_samples_"
 
         /** Backing preferences file for [load] / [save]; also for change listeners. */
         fun prefs(context: Context): SharedPreferences =
@@ -205,12 +186,6 @@ data class AppSettings(
                 overlayY = prefs.getInt("overlay_y", Int.MIN_VALUE),
                 overlayWidth = prefs.getInt("overlay_width", Int.MIN_VALUE),
                 overlayHeight = prefs.getInt("overlay_height", Int.MIN_VALUE),
-                subtitleFontSize = prefs.getInt("subtitle_font_size", DEFAULT_SUBTITLE_FONT_SIZE)
-                    .coerceIn(MIN_SUBTITLE_FONT_SIZE, MAX_SUBTITLE_FONT_SIZE),
-                subtitleBottomPortrait = prefs.getInt("${WINDOW_SUBTITLE}_y", Int.MIN_VALUE),
-                subtitleBottomLandscape = prefs.getInt("${WINDOW_SUBTITLE_LANDSCAPE}_y", Int.MIN_VALUE),
-                playerControlsX = prefs.getInt("${WINDOW_PLAYER_CONTROLS}_x", Int.MIN_VALUE),
-                playerControlsY = prefs.getInt("${WINDOW_PLAYER_CONTROLS}_y", Int.MIN_VALUE),
             )
         }
 
@@ -247,89 +222,24 @@ data class AppSettings(
         fun normalizeDirection(raw: String): String =
             if (raw == "b2a") "b2a" else "a2b"
 
-        /** Key prefix of the caption overlay's geometry. */
-        const val WINDOW_OVERLAY = "overlay"
         /**
-         * Key prefix of the subtitle player's subtitle position in portrait
-         * (its y counts up from the bottom); earlier versions kept the only one here.
+         * Persist only the overlay geometry keys. The overlay holds its own
+         * settings snapshot which may lag behind unrelated changes, so it
+         * must not write the whole [AppSettings] back.
          */
-        const val WINDOW_SUBTITLE = "subtitle_text"
-        /** Key prefix of the subtitle player's subtitle position in landscape. */
-        const val WINDOW_SUBTITLE_LANDSCAPE = "subtitle_text_landscape"
-        /** Key prefix of the subtitle player's control window position. */
-        const val WINDOW_PLAYER_CONTROLS = "player_controls"
-
-        /** Persist the subtitle player's text size only (see [saveWindowGeometry] for why). */
-        fun saveSubtitleFontSize(context: Context, size: Int) {
+        fun saveOverlayGeometry(context: Context, x: Int, y: Int, width: Int, height: Int) {
             prefs(context).edit {
-                putInt("subtitle_font_size", size.coerceIn(MIN_SUBTITLE_FONT_SIZE, MAX_SUBTITLE_FONT_SIZE))
-            }
-        }
-
-        /** True the first time it is asked: whether the player's usage hint is still to be shown. */
-        fun takePlayerHint(context: Context): Boolean {
-            val prefs = prefs(context)
-            if (prefs.getBoolean(KEY_PLAYER_HINT_SHOWN, false)) return false
-            prefs.edit { putBoolean(KEY_PLAYER_HINT_SHOWN, true) }
-            return true
-        }
-
-        /** Whether the subtitle player follows the video app: on until the user turns it off. */
-        fun followVideo(context: Context): Boolean = prefs(context).getBoolean(KEY_PLAYER_FOLLOW_VIDEO, true)
-
-        fun saveFollowVideo(context: Context, follow: Boolean) {
-            prefs(context).edit { putBoolean(KEY_PLAYER_FOLLOW_VIDEO, follow) }
-        }
-
-        /**
-         * Packages of the video apps whose media sessions offered seeking:
-         * there, a session without it shows an ad (see the player's VideoFollower).
-         */
-        fun seekableApps(context: Context): Set<String> =
-            prefs(context).getStringSet(KEY_PLAYER_SEEKABLE_APPS, null)?.toSet() ?: emptySet()
-
-        fun saveSeekableApps(context: Context, apps: Set<String>) {
-            // A copy: a set handed to the preferences must not change afterwards.
-            prefs(context).edit { putStringSet(KEY_PLAYER_SEEKABLE_APPS, apps.toHashSet()) }
-        }
-
-        /**
-         * How long [app]'s videos took to load after drags, as the
-         * player's DragSamples wrote it; null before the first.
-         */
-        fun dragSamples(context: Context, app: String): String? =
-            prefs(context).getString(KEY_PLAYER_DRAG_SAMPLES + app, null)
-
-        fun saveDragSamples(context: Context, app: String, samples: String) {
-            prefs(context).edit { putString(KEY_PLAYER_DRAG_SAMPLES + app, samples) }
-        }
-
-        /**
-         * Persist only the geometry keys of the floating [window] (see
-         * [WINDOW_OVERLAY]); the size only when given. A floating window
-         * holds its own settings snapshot which may lag behind unrelated
-         * changes, so it must not write the whole [AppSettings] back.
-         */
-        fun saveWindowGeometry(
-            context: Context,
-            window: String,
-            x: Int,
-            y: Int,
-            width: Int? = null,
-            height: Int? = null,
-        ) {
-            prefs(context).edit {
-                putInt("${window}_x", x)
-                putInt("${window}_y", y)
-                width?.let { putInt("${window}_width", it) }
-                height?.let { putInt("${window}_height", it) }
+                putInt("overlay_x", x)
+                putInt("overlay_y", y)
+                putInt("overlay_width", width)
+                putInt("overlay_height", height)
             }
         }
     }
 
     /**
      * Persist the user-facing settings. The overlay geometry is owned by
-     * [saveWindowGeometry] and deliberately not written here, so a screen
+     * [saveOverlayGeometry] and deliberately not written here, so a screen
      * saving an older snapshot can't move the window back. Callers should
      * start from a fresh [load] so other fields changed meanwhile survive.
      */
