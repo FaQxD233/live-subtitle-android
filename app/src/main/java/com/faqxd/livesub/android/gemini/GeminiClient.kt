@@ -218,8 +218,9 @@ class GeminiClient(
 
     /**
      * Live translate setup with a fixed `translationConfig.targetLanguageCode`.
-     * The translate model accepts audio input only — no tools and no
-     * `systemInstruction` — so none are sent. `responseModalities =
+     * The translate model accepts audio input only and no tools. No
+     * `systemInstruction` is sent either: plain translation needs none
+     * (Gemini 4 reads one, 3.5 ignored it). `responseModalities =
      * ["AUDIO"]` so the model can echo the translated speech back when
      * `echoTargetLanguage` is true.
      */

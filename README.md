@@ -82,7 +82,7 @@ gradle testDebugUnitTest
    - 填入 Gemini API Key（[在 Google AI Studio 申请](https://aistudio.google.com/apikey)），可点 **测试连接** 确认 Key / 地址 / 模型可用
    - **翻译到**：输出语言（默认简体中文）。源语言由模型自动识别
    - **双向对话的另一种语言**：默认「不使用」，即单向翻译。面对面对话时设成对方的语言，悬浮窗和主界面会出现 **⇄**，在两种输出语言之间切换
-   - 按需修改 Live Model（默认 `gemini-3.5-live-translate-preview`）
+   - 按需修改 Live Model（默认 `gemini-4-live-translate`；从旧版升级时，没改过的 3.5 默认值会自动换成 4，升级后再手动改回 3.5 则保留）
    - 选择音源：
      - **Microphone** — 直接采集麦克风
      - **System audio (loopback)** — 通过 MediaProjection 捕获系统输出（屏幕录制权限，只录音频）

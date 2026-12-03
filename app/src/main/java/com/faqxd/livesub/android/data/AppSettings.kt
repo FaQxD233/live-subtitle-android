@@ -115,7 +115,14 @@ data class AppSettings(
     companion object {
         const val DEFAULT_API_BASE = "https://generativelanguage.googleapis.com"
         const val SIMPLIFIED_CHINESE = "zh-CN"
-        const val DEFAULT_LIVE_MODEL = "gemini-3.5-live-translate-preview"
+        const val DEFAULT_LIVE_MODEL = "gemini-4-live-translate"
+        /** The default before [DEFAULT_LIVE_MODEL]; see [migrateLiveModel]. */
+        private const val PREVIOUS_DEFAULT_LIVE_MODEL = "gemini-3.5-live-translate-preview"
+        /**
+         * Version mark written by [save]; prefs without one read as 0.
+         *  - 1: saved by a build whose default model is Gemini 4.
+         */
+        private const val SETTINGS_VERSION = 1
         /** Upper bound of [latestSentenceCount]. */
         const val MAX_LATEST_SENTENCES = 3
         private const val PREFS_NAME = "livebuddy_settings"
@@ -144,9 +151,8 @@ data class AppSettings(
                 prefs.getString("bili_direction", "a2b"),
             ) ?: "a2b"
             // Migrate older defaults that may have been persisted on a
-            // previous install. These names are not available on the current
-            // v1beta Live API path, so silently swap to the current default.
-            val liveModel = migrateLiveModel(rawLiveModel)
+            // previous install (see migrateLiveModel).
+            val liveModel = migrateLiveModel(rawLiveModel, prefs.getInt("settings_version", 0))
             // AudioPlaybackCapture exists only on Android 10+ (API 29); an
             // old persisted "system" value would crash the pipeline, so
             // normalize to the microphone on older systems.
@@ -192,9 +198,9 @@ data class AppSettings(
         /**
          * Map deprecated/legacy model strings to their current
          * equivalents. Returns the input unchanged if no migration is
-         * needed.
+         * needed. [settingsVersion] is the stored [SETTINGS_VERSION] mark.
          */
-        private fun migrateLiveModel(raw: String): String {
+        private fun migrateLiveModel(raw: String, settingsVersion: Int): String {
             val model = raw.trim()
             return when (model) {
                 // Model names that were temporarily shipped as defaults but
@@ -205,6 +211,12 @@ data class AppSettings(
                 "gemini-2.5-flash-live-preview",
                 "gemini-3.1-flash-live-preview" -> DEFAULT_LIVE_MODEL
                 "" -> DEFAULT_LIVE_MODEL
+                // Every save writes the model, so prefs from before the
+                // Gemini 4 default hold 3.5 whether or not anyone chose it:
+                // upgrade those. Prefs saved since carry the version mark,
+                // so a user who picks 3.5 again keeps it.
+                PREVIOUS_DEFAULT_LIVE_MODEL ->
+                    if (settingsVersion < 1) DEFAULT_LIVE_MODEL else model
                 else -> model
             }
         }
@@ -259,6 +271,7 @@ data class AppSettings(
             putBoolean("latest_only", showLatestOnly)
             putInt("latest_sentence_count", latestSentenceCount.coerceIn(1, MAX_LATEST_SENTENCES))
             putString("live_model", liveModel.trim().ifBlank { DEFAULT_LIVE_MODEL })
+            putInt("settings_version", SETTINGS_VERSION)
             putString("pair_language", normalizedPairLanguage ?: "")
             putString("live_direction", normalizeDirection(liveDirection))
             putString("mode", "live")
