@@ -10,14 +10,19 @@
 ## API 事实备忘（实测，勿再踩坑）
 
 - 默认模型是 `gemini-4-live-translate`（2026-12-02 发布，Stable；2026-12-03 用户在
-  旧版软件里改模型名验证可用）。下面几条是在 `gemini-3.5-live-translate-preview`
-  上实测的，4 没有逐条复测。
-- `gemini-4-live-translate` 的输入 token 上限只有 16,384（3.5 是 131,072），音频每秒
-  约 25 token，长会话全靠 `contextWindowCompression`（2026-12-03 查文档）。
-  `triggerTokens` 和 `slidingWindow.targetTokens` 在 proto 里是 `optional int64`，
-  显式写 `"0"` 就是 0，不是「用默认值」；Cloud 文档给的 trigger 下限是 5,000。
-  现值 8192 / 2048 按 16k 窗口取（`GeminiClient` 的 `COMPRESSION_*` 常量），
-  **不要改回 0/0**。
+  旧版软件里改模型名验证可用）。下面写明 3.5 的几条，除注明外 4 没有逐条复测。
+- `gemini-4-live-translate` 文档写的输入 token 上限是 16,384（3.5 是 131,072），音频
+  每秒约 25 token。`triggerTokens` 和 `slidingWindow.targetTokens` 在 proto 里是
+  `optional int64`，显式写 `"0"` 就是 0，不是「用默认值」；Cloud 文档给的 trigger
+  下限是 5,000。现值 8192 / 2048 按 16k 窗口取（`GeminiClient` 的 `COMPRESSION_*`
+  常量），**不要改回 0/0**。
+- 4 的长会话（2026-12-03 用 `live-api-demo/probe_compression.py` 实测：循环 10 秒录音、
+  按实时速度连续推流 13 分钟约 740 秒音频，断线后带句柄续接 10 到 14 次）：
+  8192/2048 和 0/0 都被接受；**开压缩和完全不开压缩都没出错**，没测到 16k 上限的
+  影响。文档说不开压缩的纯音频会话限 15 分钟，这次没覆盖到。连续输入时从不发
+  `turnComplete`；`usageMetadata` 约每秒一条、输入输出各 25 token，是增量不是累计，
+  看不出上下文大小。译文转写在 4 上仍是增量片段。本机到 Google 的 WebSocket 每
+  10 到 230 秒会无关闭帧断开一次，测试脚本必须像 App 一样续接。
 - Live Translate 模型（`gemini-3.5-live-translate-preview`）的
   `generationConfig.responseModalities` **是摆设**（2026-10-19 用真实 API 实测）：
   `["TEXT"]` 会被正常接受（返回 `setupComplete`、无报错），但模型照样生成并持续
