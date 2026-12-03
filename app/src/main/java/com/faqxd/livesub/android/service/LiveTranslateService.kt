@@ -90,7 +90,8 @@ class LiveTranslateService : Service() {
     @Volatile private var connectedAtMs = 0L
     // Latest resumable-session handle issued by the server. Kept across
     // reconnects / deliberate restarts so the session context continues;
-    // cleared on permanent failure and explicit stop.
+    // cleared on permanent failure, explicit stop, and a connection that
+    // drops before it proves stable (see onDisconnected).
     @Volatile private var resumptionHandle: String? = null
 
     // Cached MediaProjection grant from the most recent ACTION_START.
@@ -923,6 +924,12 @@ class LiveTranslateService : Service() {
                     SystemClock.elapsedRealtime() - connectedAt >= RECONNECT_STABLE_MS
                 ) {
                     reconnectAttempts = 0
+                } else {
+                    // Dropped during or right after setup. If the resumed
+                    // context is the cause (say it outgrew the model's
+                    // window), resuming it again fails the same way, so the
+                    // next attempt starts a fresh session.
+                    resumptionHandle = null
                 }
                 val status = getString(R.string.status_disconnected, reason).take(80)
                 if (running) {

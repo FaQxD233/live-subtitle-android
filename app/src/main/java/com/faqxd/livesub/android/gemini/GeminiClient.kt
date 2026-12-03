@@ -242,8 +242,10 @@ class GeminiClient(
             setupResumptionHandle?.let { JSONObject().put("handle", it) } ?: JSONObject(),
         )
         put("contextWindowCompression", JSONObject().apply {
-            put("triggerTokens", "0")
-            put("slidingWindow", JSONObject().apply { put("targetTokens", "0") })
+            put("triggerTokens", COMPRESSION_TRIGGER_TOKENS)
+            put("slidingWindow", JSONObject().apply {
+                put("targetTokens", COMPRESSION_TARGET_TOKENS)
+            })
         })
     }
 
@@ -378,6 +380,19 @@ class GeminiClient(
         const val DEFAULT_API_BASE = "https://generativelanguage.googleapis.com"
         private const val GEMINI_WS_PATH =
             "/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
+
+        /**
+         * Sliding-window compression sized for gemini-4-live-translate's
+         * 16,384-token context, which audio fills at ~25 tokens/s each way
+         * (a resumed session brings its history along). At half the window
+         * the server drops the oldest turns down to ~40 s of speech; the
+         * other half is room for the turn in progress, which can't be
+         * trimmed. Both fields are optional int64 (sent as strings), so the
+         * old "0"/"0" meant zero, not the defaults, and 0 is below the
+         * documented 5,000-token minimum trigger.
+         */
+        private const val COMPRESSION_TRIGGER_TOKENS = "8192"
+        private const val COMPRESSION_TARGET_TOKENS = "2048"
 
         /**
          * Close codes worth an automatic reconnect (mirrors the Windows
