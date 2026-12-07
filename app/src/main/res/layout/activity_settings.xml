@@ -172,6 +172,45 @@
                 android:background="@drawable/edit_text_bg"
                 android:paddingHorizontal="10dp" />
 
+            <!-- System audio only: capture all apps, or just the one picked. -->
+            <LinearLayout
+                android:id="@+id/captureAppRow"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:visibility="gone">
+
+                <TextView
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="@string/capture_scope"
+                    android:textColor="@color/text_primary_light"
+                    android:textSize="13sp" />
+
+                <Button
+                    android:id="@+id/captureAppBtn"
+                    style="@style/Widget.Material3.Button.OutlinedButton"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:maxWidth="220dp"
+                    android:maxLines="1"
+                    android:ellipsize="end"
+                    android:textSize="12sp" />
+            </LinearLayout>
+
+            <TextView
+                android:id="@+id/captureAppHint"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                android:text="@string/capture_app_hint"
+                android:textColor="@color/text_secondary_light"
+                android:textSize="11sp"
+                android:visibility="gone" />
+
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"

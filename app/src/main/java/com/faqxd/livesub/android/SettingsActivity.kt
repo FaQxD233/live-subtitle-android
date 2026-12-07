@@ -4,11 +4,15 @@ import android.app.LocaleManager
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.drawable.Drawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.text.InputType
 import android.view.View
+import android.view.ViewGroup
+import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.CheckBox
@@ -21,11 +25,16 @@ import android.widget.Toast
 import androidx.annotation.RequiresApi
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.lifecycleScope
 import com.faqxd.livesub.android.data.AppSettings
 import com.faqxd.livesub.android.data.CaptionMode
 import com.faqxd.livesub.android.data.Languages
 import com.faqxd.livesub.android.service.LiveTranslateService
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.textfield.MaterialAutoCompleteTextView
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Port of `settings_window.py:SettingsDialog`.
@@ -40,6 +49,8 @@ class SettingsActivity : AppCompatActivity() {
     /** Languages picked in the pickers but not yet saved; null = unchanged. */
     private var pickedLanguage: String? = null
     private var pickedPairLanguage: String? = null
+    /** App picked for system-audio capture but not yet saved ("" = all); null = unchanged. */
+    private var pickedCapturePackage: String? = null
 
     private lateinit var apiKeyEdit: EditText
     private lateinit var showKeyBtn: Button
@@ -47,6 +58,9 @@ class SettingsActivity : AppCompatActivity() {
     private lateinit var langPicker: MaterialAutoCompleteTextView
     private lateinit var pairLangPicker: MaterialAutoCompleteTextView
     private lateinit var sourceSpinner: Spinner
+    private lateinit var captureAppRow: View
+    private lateinit var captureAppBtn: Button
+    private lateinit var captureAppHint: View
     private lateinit var volumeSlider: SeekBar
     private lateinit var echoCheck: CheckBox
     private lateinit var echoSameLangCheck: CheckBox
@@ -78,6 +92,9 @@ class SettingsActivity : AppCompatActivity() {
         langPicker = findViewById(R.id.langPicker)
         pairLangPicker = findViewById(R.id.pairLangPicker)
         sourceSpinner = findViewById(R.id.sourceSpinner)
+        captureAppRow = findViewById(R.id.captureAppRow)
+        captureAppBtn = findViewById(R.id.captureAppBtn)
+        captureAppHint = findViewById(R.id.captureAppHint)
         volumeSlider = findViewById(R.id.volumeSlider)
         echoCheck = findViewById(R.id.echoCheck)
         echoSameLangCheck = findViewById(R.id.echoSameLangCheck)
@@ -131,6 +148,7 @@ class SettingsActivity : AppCompatActivity() {
                 prev.apiBase != settings.apiBase ||
                 prev.effectiveTargetLanguage != settings.effectiveTargetLanguage ||
                 prev.audioSource != settings.audioSource ||
+                prev.capturePackage != settings.capturePackage ||
                 prev.echoTargetLanguage != settings.echoTargetLanguage ||
                 prev.liveModel != settings.liveModel
 
@@ -275,6 +293,16 @@ class SettingsActivity : AppCompatActivity() {
         sourceSpinner.setSelection(
             if (supportsSystemAudio && settings.audioSource == "system") 1 else 0
         )
+        // The capture scope only applies to system audio.
+        sourceSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                setCaptureAppVisible(position == 1)
+            }
+            override fun onNothingSelected(parent: AdapterView<*>?) {}
+        }
+        setCaptureAppVisible(sourceSpinner.selectedItemPosition == 1)
+        captureAppBtn.text = captureAppLabel(pickedCapturePackage ?: settings.capturePackage)
+        captureAppBtn.setOnClickListener { pickCaptureApp() }
 
         volumeSlider.progress = (settings.playbackVolume * 100).toInt()
         echoCheck.isChecked = settings.playTranslation
@@ -349,6 +377,7 @@ class SettingsActivity : AppCompatActivity() {
         // from its first direction (output = target language).
         if (!settings.canToggleDirection) settings.liveDirection = "a2b"
         settings.audioSource = if (sourceSpinner.selectedItemPosition == 1) "system" else "mic"
+        pickedCapturePackage?.let { settings.capturePackage = it }
         settings.playbackVolume = volumeSlider.progress / 100f
         settings.playTranslation = echoCheck.isChecked
         settings.echoTargetLanguage = echoSameLangCheck.isChecked
@@ -359,6 +388,73 @@ class SettingsActivity : AppCompatActivity() {
         settings.latestSentenceCount = latestCountSpinner.selectedItemPosition + 1
         settings.liveModel = modelEdit.text.toString().trim()
             .ifBlank { AppSettings.DEFAULT_LIVE_MODEL }
+    }
+
+    private fun setCaptureAppVisible(visible: Boolean) {
+        val visibility = if (visible) View.VISIBLE else View.GONE
+        captureAppRow.visibility = visibility
+        captureAppHint.visibility = visibility
+    }
+
+    /** An app the capture can be limited to; "" stands for all apps. */
+    private class AppChoice(val packageName: String, val label: String, val icon: Drawable?) {
+        override fun toString(): String = label
+    }
+
+    /** Button text for the capture scope [packageName] ("" = all apps). */
+    private fun captureAppLabel(packageName: String): String {
+        if (packageName.isEmpty()) return getString(R.string.capture_all_apps)
+        return try {
+            @Suppress("DEPRECATION")
+            packageManager.getApplicationInfo(packageName, 0).loadLabel(packageManager).toString()
+        } catch (_: PackageManager.NameNotFoundException) {
+            getString(R.string.capture_app_not_installed, packageName)
+        }
+    }
+
+    /** Apps with a launcher icon, except this one, by name. Slow: off the main thread. */
+    private fun launchableApps(): List<AppChoice> {
+        val pm = packageManager
+        val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        @Suppress("DEPRECATION")
+        return pm.queryIntentActivities(launcher, 0)
+            .map { it.activityInfo.applicationInfo }
+            .distinctBy { it.packageName }
+            .filter { it.packageName != packageName }
+            .map { AppChoice(it.packageName, it.loadLabel(pm).toString(), it.loadIcon(pm)) }
+            .sortedBy { it.label.lowercase() }
+    }
+
+    /** Pick all apps or the one app whose playback system audio captures. */
+    private fun pickCaptureApp() {
+        captureAppBtn.isEnabled = false
+        lifecycleScope.launch {
+            val apps = withContext(Dispatchers.Default) { launchableApps() }
+            captureAppBtn.isEnabled = true
+            val choices = listOf(AppChoice("", getString(R.string.capture_all_apps), null)) + apps
+            val density = resources.displayMetrics.density
+            val iconSize = (32 * density).toInt()
+            val adapter = object : ArrayAdapter<AppChoice>(
+                this@SettingsActivity, android.R.layout.select_dialog_item, choices,
+            ) {
+                override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+                    val row = super.getView(position, convertView, parent) as TextView
+                    val icon = getItem(position)?.icon?.mutate()?.apply { setBounds(0, 0, iconSize, iconSize) }
+                    row.setCompoundDrawablesRelative(icon, null, null, null)
+                    row.compoundDrawablePadding = (12 * density).toInt()
+                    return row
+                }
+            }
+            MaterialAlertDialogBuilder(this@SettingsActivity)
+                .setTitle(R.string.capture_pick_title)
+                .setAdapter(adapter) { _, which ->
+                    val picked = choices[which].packageName
+                    pickedCapturePackage = picked
+                    captureAppBtn.text = captureAppLabel(picked)
+                }
+                .setNegativeButton(R.string.cancel, null)
+                .show()
+        }
     }
 
     private fun setLatestCountEnabled(enabled: Boolean) {

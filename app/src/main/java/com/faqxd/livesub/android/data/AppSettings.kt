@@ -35,6 +35,8 @@ enum class CaptionMode(val key: String) {
  *  - apiBase             — Override for the API base URL (proxy / regional mirror).
  *  - targetLanguage      — BCP-47 code, e.g. "zh-CN", "es", "ja".
  *  - audioSource         — "mic" or "system" (loopback via MediaProjection).
+ *  - capturePackage      — System audio only: the one app whose playback is
+ *                          captured (package name), or "" for all apps.
  *  - fontSize            — Caption font size in sp.
  *  - bgOpacity           — 0..1 background alpha for the overlay card.
  *  - playTranslation     — Whether to play the translated audio locally.
@@ -57,6 +59,7 @@ data class AppSettings(
     var apiBase: String = DEFAULT_API_BASE,
     var targetLanguage: String = "zh-CN",
     var audioSource: String = "mic",
+    var capturePackage: String = "",
     var fontSize: Int = 16,
     var bgOpacity: Float = 0.6f,
     var playTranslation: Boolean = false,
@@ -164,6 +167,7 @@ data class AppSettings(
                 audioSource = if (
                     Build.VERSION.SDK_INT < Build.VERSION_CODES.Q && audioSource == "system"
                 ) "mic" else audioSource,
+                capturePackage = prefs.getString("capture_package", "") ?: "",
                 fontSize = prefs.getInt("font_size", 16),
                 bgOpacity = prefs.getFloat("bg_opacity", 0.6f),
                 // "echo_target" historically controlled both local playback
@@ -261,6 +265,7 @@ data class AppSettings(
             putString("api_base", apiBase)
             putString("target_language", normalizeTargetLanguage(targetLanguage))
             putString("audio_source", audioSource)
+            putString("capture_package", capturePackage)
             putInt("font_size", fontSize)
             putFloat("bg_opacity", bgOpacity)
             putBoolean("echo_target", playTranslation)

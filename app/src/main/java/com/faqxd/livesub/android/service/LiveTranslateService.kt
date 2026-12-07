@@ -7,6 +7,7 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.content.res.Configuration
 import android.media.AudioAttributes
@@ -466,6 +467,17 @@ class LiveTranslateService : Service() {
             failPipeline(getString(R.string.status_system_audio_permission))
             return
         }
+        // System audio limited to one app: an app that is gone stops the
+        // pipeline with that reason rather than quietly capturing them all.
+        // The projection grant stays, so fixing the setting needs no consent.
+        val captureUid = if (s.audioSource == "system" && s.capturePackage.isNotEmpty()) {
+            appUid(s.capturePackage) ?: run {
+                failPipeline(getString(R.string.status_capture_app_missing, s.capturePackage))
+                return
+            }
+        } else {
+            null
+        }
 
         val generation = ++captureGeneration
         val cap = AudioCapture(
@@ -495,7 +507,7 @@ class LiveTranslateService : Service() {
                 resultData != null &&
                 Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
             ) {
-                startSystemCapture(cap, pendingCaptureResultCode, resultData)
+                startSystemCapture(cap, pendingCaptureResultCode, resultData, captureUid)
             } else {
                 cap.startMicrophone(context = this)
             }
@@ -784,8 +796,20 @@ class LiveTranslateService : Service() {
 
     // ---------- media projection ----------
 
+    /** The uid of an installed app, or null if [packageName] isn't installed (or visible). */
+    private fun appUid(packageName: String): Int? = try {
+        @Suppress("DEPRECATION")
+        packageManager.getApplicationInfo(packageName, 0).uid
+    } catch (_: PackageManager.NameNotFoundException) {
+        null
+    }
+
+    /**
+     * Capture the playback of every app that allows it, or only of the app
+     * with [onlyUid]. The usage filter applies either way.
+     */
     @RequiresApi(Build.VERSION_CODES.Q)
-    private fun startSystemCapture(cap: AudioCapture, resultCode: Int, data: Intent) {
+    private fun startSystemCapture(cap: AudioCapture, resultCode: Int, data: Intent, onlyUid: Int?) {
         // Reuse a still-live MediaProjection when available so a restart
         // / toggle doesn't re-prompt the user. Once a projection is stopped
         // its token becomes invalid (esp. on Android 14+), so we must never
@@ -807,6 +831,7 @@ class LiveTranslateService : Service() {
             .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
             .addMatchingUsage(AudioAttributes.USAGE_GAME)
             .addMatchingUsage(AudioAttributes.USAGE_UNKNOWN)
+            .apply { if (onlyUid != null) addMatchingUid(onlyUid) }
             .build()
 
         val srcRate = 48000

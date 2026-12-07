@@ -17,6 +17,17 @@
     <!-- Notifications for the foreground service (Android 13+) -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
+    <!--
+        Apps with a launcher icon, for picking the one app whose playback the
+        system-audio capture is limited to (Android 11+ package visibility).
+    -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+    </queries>
+
     <application
         android:name=".LiveBuddyApp"
         android:allowBackup="false"

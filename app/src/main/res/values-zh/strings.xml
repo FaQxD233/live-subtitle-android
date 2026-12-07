@@ -32,6 +32,7 @@
     <string name="status_reconnect_failed">重连失败：%1$s</string>
     <string name="status_system_audio_permission">需要系统音频授权</string>
     <string name="status_capture_error">音频采集出错：%1$s</string>
+    <string name="status_capture_app_missing">所选 App 未安装：%1$s</string>
     <string name="status_start_failed">启动失败：%1$s</string>
     <string name="usage_summary">本次 %1$s · 输入 %2$s · 输出 %3$s token</string>
     <string name="floating_overlay_idle_hint">运行时将显示悬浮字幕窗口。</string>
@@ -104,6 +105,11 @@
     <string name="audio_source">音频源</string>
     <string name="audio_source_mic">麦克风</string>
     <string name="audio_source_system">系统音频（回环）</string>
+    <string name="capture_scope">采集范围</string>
+    <string name="capture_all_apps">全部 App</string>
+    <string name="capture_pick_title">只采集这个 App 的声音</string>
+    <string name="capture_app_not_installed">%1$s（未安装）</string>
+    <string name="capture_app_hint">部分 App 禁止被录音，选了也采不到声音。</string>
     <string name="translate_to">翻译到</string>
     <string name="pair_language">双向对话的另一种语言</string>
     <string name="pair_language_none">不使用（单向翻译）</string>
