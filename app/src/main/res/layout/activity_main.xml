@@ -105,7 +105,27 @@
                     android:paddingHorizontal="14dp"
                     android:text="@string/swap_direction"
                     android:textSize="12sp" />
+
+                <!-- Two-way: translate into both languages of the pair at once. -->
+                <com.google.android.material.materialswitch.MaterialSwitch
+                    android:id="@+id/twoWaySwitch"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="12dp"
+                    android:text="@string/two_way"
+                    android:textSize="12sp" />
             </LinearLayout>
+
+            <!-- Two-way only: the language of the area below. -->
+            <TextView
+                android:id="@+id/outputLabel"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="14dp"
+                android:textColor="@color/text_secondary_light"
+                android:textSize="11sp"
+                android:textStyle="bold"
+                android:visibility="gone" />
 
             <ScrollView
                 android:id="@+id/outputScroll"
@@ -131,6 +151,17 @@
                 android:layout_height="1dp"
                 android:layout_marginVertical="12dp"
                 android:background="@color/divider_light" />
+
+            <!-- Two-way only: the language of the area below. -->
+            <TextView
+                android:id="@+id/inputLabel"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="4dp"
+                android:textColor="@color/text_secondary_light"
+                android:textSize="11sp"
+                android:textStyle="bold"
+                android:visibility="gone" />
 
             <ScrollView
                 android:id="@+id/inputScroll"

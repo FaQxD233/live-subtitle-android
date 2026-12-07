@@ -4,24 +4,30 @@ import android.Manifest
 import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Typeface
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.util.TypedValue
 import android.view.View
 import android.widget.Button
+import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import com.faqxd.livesub.android.data.AppSettings
 import com.faqxd.livesub.android.data.CaptionMode
+import com.faqxd.livesub.android.data.Languages
 import com.faqxd.livesub.android.service.CaptionOverlayView.StatusKind
 import com.faqxd.livesub.android.service.LiveTranslateService
 import com.faqxd.livesub.android.service.PipelineState
 import com.google.android.material.button.MaterialButton
+import com.google.android.material.materialswitch.MaterialSwitch
 
 /**
  * Entry Activity.
@@ -54,6 +60,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var settingsBtn: Button
     private lateinit var hintText: TextView
     private lateinit var directionBtn: MaterialButton
+    private lateinit var twoWaySwitch: MaterialSwitch
+    private lateinit var outputLabel: TextView
+    private lateinit var inputLabel: TextView
 
     private var pendingStart = false
     private var serviceRunning = false
@@ -122,8 +131,14 @@ class MainActivity : AppCompatActivity() {
         settingsBtn = findViewById(R.id.settingsBtn)
         hintText = findViewById(R.id.hintText)
         directionBtn = findViewById(R.id.directionBtn)
+        twoWaySwitch = findViewById(R.id.twoWaySwitch)
+        outputLabel = findViewById(R.id.outputLabel)
+        inputLabel = findViewById(R.id.inputLabel)
 
         toggleBtn.setOnClickListener { onToggleClicked() }
+        // A click (not a checked-state listener): syncing the switch to the
+        // settings in applySettingsToUi must not count as the user's choice.
+        twoWaySwitch.setOnClickListener { onTwoWayClicked(twoWaySwitch.isChecked) }
         settingsBtn.setOnClickListener {
             startActivity(Intent(this, SettingsActivity::class.java))
         }
@@ -187,17 +202,23 @@ class MainActivity : AppCompatActivity() {
 
     private fun applySettingsToUi() {
         langBadge.text = settings.directionLabel()
-        // The swap exists only for a two-way pair translated one way at a
-        // time (see canSwapDirection).
-        directionBtn.visibility =
-            if (settings.canSwapDirection) View.VISIBLE else View.GONE
-        // Only bilingual mode has a second (original) area; otherwise the
-        // main caption — the original itself in original-only mode, as on
-        // the overlay — takes the whole card.
-        val originalVisibility =
-            if (settings.captionMode == CaptionMode.BOTH) View.VISIBLE else View.GONE
-        inputDivider.visibility = originalVisibility
-        inputScroll.visibility = originalVisibility
+        val twoWay = settings.isAutoTwoWay
+        // The swap and the two-way switch exist only for a two-way pair;
+        // the swap has nothing to do while both directions run.
+        val pairVisibility = if (settings.canToggleDirection) View.VISIBLE else View.GONE
+        directionBtn.visibility = pairVisibility
+        directionBtn.isEnabled = !twoWay
+        twoWaySwitch.visibility = pairVisibility
+        twoWaySwitch.isChecked = twoWay
+        // Two-way mirrors the overlay's two areas, one translation language
+        // each. Otherwise only bilingual mode has a second (original) area;
+        // the main caption — the original itself in original-only mode, as
+        // on the overlay — takes the whole card.
+        val secondVisibility =
+            if (twoWay || settings.captionMode == CaptionMode.BOTH) View.VISIBLE else View.GONE
+        inputDivider.visibility = secondVisibility
+        inputScroll.visibility = secondVisibility
+        applyAreaLayout(twoWay)
         val noKeyHint = getString(R.string.err_no_api_key)
         if (settings.apiKey.isBlank()) {
             showHint(noKeyHint)
@@ -209,6 +230,56 @@ class MainActivity : AppCompatActivity() {
                     else R.string.floating_overlay_idle_hint
                 )
             )
+        }
+    }
+
+    /**
+     * Two-way: both areas get a language label, the same size and style,
+     * and an equal share of the card. Otherwise the second area is the
+     * smaller, italic original.
+     */
+    private fun applyAreaLayout(twoWay: Boolean) {
+        val density = resources.displayMetrics.density
+        val labelVisibility = if (twoWay) View.VISIBLE else View.GONE
+        outputLabel.visibility = labelVisibility
+        inputLabel.visibility = labelVisibility
+        if (twoWay) {
+            outputLabel.text = Languages.displayNameFor(settings.normalizedTargetLanguage)
+            inputLabel.text = Languages.displayNameFor(settings.normalizedPairLanguage ?: "")
+        }
+        (outputScroll.layoutParams as LinearLayout.LayoutParams).apply {
+            topMargin = ((if (twoWay) 4 else 14) * density).toInt()
+            weight = if (twoWay) 1f else 2f
+        }
+        (inputScroll.layoutParams as LinearLayout.LayoutParams).weight = 1f
+        outputScroll.requestLayout()
+        inputView.setTextSize(TypedValue.COMPLEX_UNIT_SP, if (twoWay) 18f else 13f)
+        inputView.setTextColor(
+            ContextCompat.getColor(
+                this,
+                if (twoWay) R.color.text_primary_light else R.color.text_secondary_light,
+            )
+        )
+        inputView.setTypeface(
+            Typeface.create(if (twoWay) "sans-serif-medium" else "sans-serif", Typeface.NORMAL),
+            if (twoWay) Typeface.NORMAL else Typeface.ITALIC,
+        )
+    }
+
+    /**
+     * The two-way switch: save the choice and restart a running pipeline
+     * with one session per language (or back to one). A paused pipeline
+     * stays paused, like the swap.
+     */
+    private fun onTwoWayClicked(on: Boolean) {
+        settings = AppSettings.load(this).also {
+            it.autoTwoWay = on
+            it.save(this)
+        }
+        applySettingsToUi()
+        if (on) Toast.makeText(this, R.string.two_way_on, Toast.LENGTH_LONG).show()
+        if (LiveTranslateService.isPipelineRunning()) {
+            ContextCompat.startForegroundService(this, LiveTranslateService.restartIntent(this))
         }
     }
 

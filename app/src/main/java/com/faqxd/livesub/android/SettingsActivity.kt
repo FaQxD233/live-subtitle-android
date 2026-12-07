@@ -59,8 +59,6 @@ class SettingsActivity : AppCompatActivity() {
     private lateinit var apiBaseEdit: EditText
     private lateinit var langPicker: MaterialAutoCompleteTextView
     private lateinit var pairLangPicker: MaterialAutoCompleteTextView
-    private lateinit var autoTwoWayCheck: CheckBox
-    private lateinit var autoTwoWayHint: View
     private lateinit var sourceSpinner: Spinner
     private lateinit var captureAppRow: View
     private lateinit var captureAppBtn: Button
@@ -93,8 +91,6 @@ class SettingsActivity : AppCompatActivity() {
         apiBaseEdit = findViewById(R.id.apiBaseEdit)
         langPicker = findViewById(R.id.langPicker)
         pairLangPicker = findViewById(R.id.pairLangPicker)
-        autoTwoWayCheck = findViewById(R.id.autoTwoWayCheck)
-        autoTwoWayHint = findViewById(R.id.autoTwoWayHint)
         sourceSpinner = findViewById(R.id.sourceSpinner)
         captureAppRow = findViewById(R.id.captureAppRow)
         captureAppBtn = findViewById(R.id.captureAppBtn)
@@ -269,8 +265,6 @@ class SettingsActivity : AppCompatActivity() {
         volumeSlider.progress = (settings.playbackVolume * 100).roundToInt()
         echoCheck.isChecked = settings.playTranslation
         echoSameLangCheck.isChecked = settings.echoTargetLanguage
-        autoTwoWayCheck.isChecked = settings.autoTwoWay
-        autoTwoWayCheck.setOnCheckedChangeListener { _, _ -> updateTwoWayControls() }
         updateTwoWayControls()
         // Range 14..60, so shift by 14
         fontSlider.progress = (settings.fontSize - 14).coerceIn(0, 46)
@@ -339,10 +333,13 @@ class SettingsActivity : AppCompatActivity() {
         // free-typed text that matches nothing is ignored.
         pickedLanguage?.let { s.targetLanguage = it }
         pickedPairLanguage?.let { s.pairLanguage = it }
-        s.autoTwoWay = autoTwoWayCheck.isChecked
-        // Without a two-way pair there is no direction; start a new pair
-        // from its first direction (output = target language).
-        if (!s.canToggleDirection) s.liveDirection = "a2b"
+        // Without a two-way pair there is no direction and no two-way mode;
+        // a new pair starts one way, from its first direction (output =
+        // target language).
+        if (!s.canToggleDirection) {
+            s.liveDirection = "a2b"
+            s.autoTwoWay = false
+        }
         s.audioSource = if (sourceSpinner.selectedItemPosition == 1) "system" else "mic"
         pickedCapturePackage?.let { s.capturePackage = it }
         s.playbackVolume = volumeSlider.progress / 100f
@@ -367,7 +364,6 @@ class SettingsActivity : AppCompatActivity() {
         s.apiBase.trim().ifBlank { AppSettings.DEFAULT_API_BASE },
         AppSettings.normalizeTargetLanguage(s.targetLanguage),
         s.normalizedPairLanguage ?: "",
-        s.autoTwoWay,
         s.audioSource,
         s.capturePackage,
         (s.playbackVolume * 100).roundToInt(),
@@ -453,8 +449,9 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     /**
-     * The two-way switch needs a pair of two different languages; while it
-     * is on, same-language repeats are off whatever their box says.
+     * While two-way mode (the main screen's switch) is on for a pair of two
+     * different languages, same-language repeats are off whatever their box
+     * says, so the box is greyed out.
      */
     private fun updateTwoWayControls() {
         val target = AppSettings.normalizeTargetLanguage(pickedLanguage ?: settings.targetLanguage)
@@ -462,9 +459,7 @@ class SettingsActivity : AppCompatActivity() {
             .takeIf { it.isNotBlank() }
             ?.let { AppSettings.normalizeTargetLanguage(it) }
         val hasPair = pair != null && pair != target
-        autoTwoWayCheck.isEnabled = hasPair
-        autoTwoWayHint.alpha = if (hasPair) 1f else 0.4f
-        echoSameLangCheck.isEnabled = !(hasPair && autoTwoWayCheck.isChecked)
+        echoSameLangCheck.isEnabled = !(hasPair && settings.autoTwoWay)
     }
 
     private fun setCaptureAppVisible(visible: Boolean) {

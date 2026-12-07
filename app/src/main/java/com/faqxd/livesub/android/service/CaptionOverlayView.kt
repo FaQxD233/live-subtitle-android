@@ -14,12 +14,14 @@ import android.view.WindowManager
 import android.widget.Button
 import android.widget.ImageButton
 import android.widget.ImageView
+import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import androidx.core.view.doOnPreDraw
 import com.faqxd.livesub.android.R
 import com.faqxd.livesub.android.data.AppSettings
 import com.faqxd.livesub.android.data.CaptionMode
+import com.faqxd.livesub.android.data.Languages
 import com.faqxd.livesub.android.transcript.latestSentences
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -77,6 +79,9 @@ class CaptionOverlayView(
     // leading spaces, so the history is the plain concatenation.
     private var outHistory = ""
     private var inHistory = ""
+    // Two-way mode: translations into the pair language (the second area);
+    // [outHistory] holds those into the target language.
+    private var pairHistory = ""
     private var statusText = ""
     private var statusKind: StatusKind = StatusKind.IDLE
     private var isRunning = false
@@ -103,9 +108,11 @@ class CaptionOverlayView(
     private lateinit var langBadge: TextView
     private lateinit var minimizeBtn: ImageButton
     private lateinit var closeBtn: ImageButton
+    private lateinit var outputLabel: TextView
     private lateinit var outputScroll: ScrollView
     private lateinit var outputView: TextView
     private lateinit var divider: View
+    private lateinit var inputLabel: TextView
     private lateinit var inputScroll: ScrollView
     private lateinit var inputView: TextView
     private lateinit var toggleBtn: Button
@@ -160,9 +167,11 @@ class CaptionOverlayView(
         langBadge = rootView.findViewById(R.id.overlayLangBadge)
         minimizeBtn = rootView.findViewById(R.id.overlayMinimizeBtn)
         closeBtn = rootView.findViewById(R.id.overlayCloseBtn)
+        outputLabel = rootView.findViewById(R.id.overlayOutputLabel)
         outputScroll = rootView.findViewById(R.id.overlayOutputScroll)
         outputView = rootView.findViewById(R.id.overlayOutput)
         divider = rootView.findViewById(R.id.overlayDivider)
+        inputLabel = rootView.findViewById(R.id.overlayInputLabel)
         inputScroll = rootView.findViewById(R.id.overlayInputScroll)
         inputView = rootView.findViewById(R.id.overlayInput)
         toggleBtn = rootView.findViewById(R.id.overlayToggleBtn)
@@ -226,39 +235,27 @@ class CaptionOverlayView(
 
     // ---------- public API (mirrors HUDWindow) ----------
 
+    /** A translation segment (in two-way mode: into the target language). */
     fun setOutput(text: String?) {
         if (text.isNullOrEmpty()) return
-        outHistory = capHistory(appendSegment(outHistory, text), MAX_CAPTION_CHARS)
+        outHistory = capHistory(outHistory + text, MAX_CAPTION_CHARS)
         refreshOutput()
+    }
+
+    /** Two-way mode: a translation segment into the pair language (second area). */
+    fun setPairOutput(text: String?) {
+        if (text.isNullOrEmpty()) return
+        pairHistory = capHistory(pairHistory + text, MAX_CAPTION_CHARS)
+        refreshInput()
     }
 
     fun setInput(text: String?) {
         if (text.isNullOrEmpty()) return
-        inHistory = capHistory(appendSegment(inHistory, text), MAX_CAPTION_CHARS)
+        inHistory = capHistory(inHistory + text, MAX_CAPTION_CHARS)
         refreshInput()
         // Original-only mode shows the original in the main area.
         if (settings.captionMode == CaptionMode.ORIGINAL) refreshOutput()
     }
-
-    /**
-     * Start the next translation on a new line: in automatic two-way mode
-     * it comes from the other session, i.e. the other speaker's turn.
-     */
-    fun breakOutputLine() {
-        outHistory = withLineBreak(outHistory)
-    }
-
-    /** Start the next original on a new line (its session changed). */
-    fun breakInputLine() {
-        inHistory = withLineBreak(inHistory)
-    }
-
-    private fun withLineBreak(history: String): String =
-        if (history.isEmpty() || history.endsWith("\n")) history else history.trimEnd() + "\n"
-
-    /** A segment's leading space is only wanted within a line, not after a break. */
-    private fun appendSegment(history: String, segment: String): String =
-        if (history.endsWith("\n")) history + segment.trimStart() else history + segment
 
     /**
      * Show a status line. The caller supplies the [StatusKind] explicitly so
@@ -272,11 +269,13 @@ class CaptionOverlayView(
         // The caption placeholder depends on the status ("connecting…" while
         // the pipeline is spinning up), so re-evaluate it too.
         refreshOutput()
+        if (settings.isAutoTwoWay) refreshInput()
     }
 
     fun clear() {
         outHistory = ""
         inHistory = ""
+        pairHistory = ""
         refreshOutput()
         refreshInput()
     }
@@ -285,6 +284,7 @@ class CaptionOverlayView(
         isRunning = running
         toggleBtn.text = context.getString(if (running) R.string.pause else R.string.start)
         refreshOutput()
+        if (settings.isAutoTwoWay) refreshInput()
     }
 
     /** Re-apply fontSize / opacity / caption mode without re-inflating. */
@@ -297,19 +297,44 @@ class CaptionOverlayView(
         // Add subtle shadow to output text for depth (radius 4dp, offset 2dp down, 50% black)
         outputView.setShadowLayer(4f * density, 0f, 2f * density, 0x80000000.toInt())
 
-        // Input font (60% of output, italic, slightly more muted). The same
-        // shadow keeps it readable over a transparent card.
-        inputView.setTypeface(inputView.typeface, android.graphics.Typeface.ITALIC)
-        inputView.setTextSize(TypedValue.COMPLEX_UNIT_SP, (settings.fontSize * 0.6f))
-        inputView.setTextColor(context.getColor(R.color.hud_input_text))
-        inputView.setShadowLayer(3f * density, 0f, 1.5f * density, 0x80000000.toInt())
+        // Two-way mode: two equal areas, one per translation language, each
+        // under its language's name, both in the main caption style; the
+        // original isn't shown and the caption-mode button goes away.
+        val twoWay = settings.isAutoTwoWay
+        if (twoWay) {
+            inputView.setTypeface(inputView.typeface, android.graphics.Typeface.BOLD)
+            inputView.setTextSize(TypedValue.COMPLEX_UNIT_SP, settings.fontSize.toFloat())
+            inputView.setTextColor(context.getColor(R.color.hud_text_primary))
+            inputView.setShadowLayer(4f * density, 0f, 2f * density, 0x80000000.toInt())
+        } else {
+            // Input font (60% of output, italic, slightly more muted). The same
+            // shadow keeps it readable over a transparent card.
+            inputView.setTypeface(inputView.typeface, android.graphics.Typeface.ITALIC)
+            inputView.setTextSize(TypedValue.COMPLEX_UNIT_SP, (settings.fontSize * 0.6f))
+            inputView.setTextColor(context.getColor(R.color.hud_input_text))
+            inputView.setShadowLayer(3f * density, 0f, 1.5f * density, 0x80000000.toInt())
+        }
+        val labelVisibility = if (twoWay) View.VISIBLE else View.GONE
+        outputLabel.visibility = labelVisibility
+        inputLabel.visibility = labelVisibility
+        if (twoWay) {
+            outputLabel.text = Languages.displayNameFor(settings.normalizedTargetLanguage)
+            inputLabel.text = Languages.displayNameFor(settings.normalizedPairLanguage ?: "")
+        }
+        (outputScroll.layoutParams as LinearLayout.LayoutParams).topMargin =
+            ((if (twoWay) 2 else 8) * density).toInt()
+        (inputScroll.layoutParams as LinearLayout.LayoutParams).apply {
+            height = if (twoWay) 0 else (80 * density).toInt()
+            weight = if (twoWay) 1f else 0f
+        }
+        inputScroll.requestLayout()
 
         // Language badge + direction-swap button.
         updateDirectionUi(settings)
         // Caption mode: the secondary (original) area exists in bilingual
         // mode only; original-only mode moves the original to the main area.
         val mode = settings.captionMode
-        val showSecondary = mode == CaptionMode.BOTH
+        val showSecondary = twoWay || mode == CaptionMode.BOTH
         val secondaryWasHidden = inputScroll.visibility != View.VISIBLE
         divider.visibility = if (showSecondary) View.VISIBLE else View.GONE
         inputScroll.visibility = if (showSecondary) View.VISIBLE else View.GONE
@@ -317,6 +342,7 @@ class CaptionOverlayView(
         if (showSecondary && secondaryWasHidden) {
             inputScroll.post { inputScroll.fullScroll(View.FOCUS_DOWN) }
         }
+        originalBtn.visibility = if (twoWay) View.GONE else View.VISIBLE
         // The control-bar button names the current mode and is highlighted
         // whenever the original is part of it.
         originalBtn.text = context.getString(
@@ -425,7 +451,8 @@ class CaptionOverlayView(
         langBadge.text = s.directionLabel()
         miniLabel.text = langBadge.text
         // The swap exists only for a two-way pair translated one way at a
-        // time (see canSwapDirection).
+        // time (see canSwapDirection); two-way mode is switched on and off
+        // on the main screen.
         directionBtn.visibility =
             if (s.canSwapDirection) View.VISIBLE else View.GONE
     }
@@ -433,22 +460,34 @@ class CaptionOverlayView(
     // ---------- internals ----------
 
     private fun refreshOutput() {
-        val history = if (settings.captionMode == CaptionMode.ORIGINAL) inHistory else outHistory
-        val text = captionText(history, MAX_CAPTION_CHARS)
-        val display = text.ifEmpty {
-            // No caption yet: show a connecting placeholder while the pipeline
-            // is spinning up, otherwise the idle em-dash.
-            if (isRunning && statusKind == StatusKind.CONNECTING) {
-                context.getString(R.string.status_connecting)
-            } else {
-                "—"
-            }
+        val history = if (settings.captionMode == CaptionMode.ORIGINAL && !settings.isAutoTwoWay) {
+            inHistory
+        } else {
+            outHistory
         }
-        setCaption(outputScroll, outputView, display)
+        setCaption(outputScroll, outputView, withPlaceholder(captionText(history, MAX_CAPTION_CHARS)))
     }
 
+    /** The original below the translation, or in two-way mode the pair-language translation. */
     private fun refreshInput() {
-        setCaption(inputScroll, inputView, captionText(inHistory, MAX_CAPTION_CHARS))
+        val text = if (settings.isAutoTwoWay) {
+            withPlaceholder(captionText(pairHistory, MAX_CAPTION_CHARS))
+        } else {
+            captionText(inHistory, MAX_CAPTION_CHARS)
+        }
+        setCaption(inputScroll, inputView, text)
+    }
+
+    /**
+     * No caption yet: a connecting placeholder while the pipeline is
+     * spinning up, otherwise the idle em-dash.
+     */
+    private fun withPlaceholder(text: String): String = text.ifEmpty {
+        if (isRunning && statusKind == StatusKind.CONNECTING) {
+            context.getString(R.string.status_connecting)
+        } else {
+            "—"
+        }
     }
 
     /**

@@ -919,7 +919,6 @@ class LiveTranslateService : Service() {
             if (link !== source) return
             if (originalSource != null && originalSource !== link) {
                 TranscriptStore.breakLine(TranscriptRecorder.Stream.ORIGINAL)
-                overlay?.breakInputLine()
             }
             originalSource = link
             overlay?.setInput(text)
@@ -929,13 +928,14 @@ class LiveTranslateService : Service() {
 
         override fun onOutputTranscript(link: LiveLink, text: String) {
             if (!running) return
-            // Two-way: the other link speaking is the other side's turn.
+            // Two-way: the other link speaking is the other side's turn; the
+            // record starts a new line, the overlay shows each link's
+            // translation in its own area (the second link's below).
             if (translationSource != null && translationSource !== link) {
                 TranscriptStore.breakLine(TranscriptRecorder.Stream.TRANSLATION)
-                overlay?.breakOutputLine()
             }
             translationSource = link
-            overlay?.setOutput(text)
+            if (link.index > 0) overlay?.setPairOutput(text) else overlay?.setOutput(text)
             TranscriptStore.append(TranscriptRecorder.Stream.TRANSLATION, text)
             publishState()
         }

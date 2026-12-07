@@ -18,6 +18,8 @@
     <string name="hide">Hide</string>
     <string name="open_settings">Settings</string>
     <string name="swap_direction">Swap Direction</string>
+    <string name="two_way">Two-way</string>
+    <string name="two_way_on">Two-way on: both languages are translated at once by two sessions, twice the usage. With the translation played aloud from the speaker, the microphone pauses while the phone speaks.</string>
     <string name="status_idle">Idle</string>
     <string name="status_connecting">Connecting…</string>
     <string name="status_connected">Connected</string>
@@ -112,9 +114,7 @@
     <string name="translate_to">Translate to</string>
     <string name="pair_language">Two-way conversation: other language</string>
     <string name="pair_language_none">Not used (one-way)</string>
-    <string name="pair_language_hint">Set it to switch the output between the two languages with ⇄ on the overlay and the main screen, or to translate both ways at once below.</string>
-    <string name="auto_two_way">Detect who is speaking: translate both ways at once (two sessions, twice the usage)</string>
-    <string name="auto_two_way_hint">Each side gets the other\'s language, and repeating same-language input stays off. With the microphone and the translation played aloud, the microphone is muted while the phone speaks; with headphones you can talk any time. Right after a start, the first sentence may also be repeated in its own language.</string>
+    <string name="pair_language_hint">Set it to switch the output between the two languages with ⇄ on the overlay and the main screen, or to translate both ways at once with the Two-way switch on the main screen (two sessions, twice the usage).</string>
     <string name="language_search_hint">Search language…</string>
     <string name="test_connection">Test connection</string>
     <string name="testing_connection">Testing…</string>
