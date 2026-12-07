@@ -134,6 +134,10 @@
     <string name="latest_sentence_count">显示句数</string>
     <string name="save">保存</string>
     <string name="cancel">取消</string>
+    <string name="settings_unsaved_title">保存更改？</string>
+    <string name="settings_apply">应用</string>
+    <string name="settings_discard">放弃</string>
+    <string name="settings_keep_editing">继续编辑</string>
 
     <!-- Permissions -->
     <string name="perm_overlay_rationale">悬浮字幕需要"显示在其他应用上层"权限。</string>

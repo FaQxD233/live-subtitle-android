@@ -22,6 +22,7 @@ import android.widget.SeekBar
 import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
 import androidx.annotation.RequiresApi
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
@@ -35,6 +36,7 @@ import com.google.android.material.textfield.MaterialAutoCompleteTextView
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
 
 /**
  * Port of `settings_window.py:SettingsDialog`.
@@ -73,8 +75,6 @@ class SettingsActivity : AppCompatActivity() {
     private lateinit var latestCountLabel: TextView
     private lateinit var latestCountSpinner: Spinner
     private lateinit var modelEdit: EditText
-    private lateinit var saveBtn: Button
-    private lateinit var cancelBtn: Button
     private lateinit var testConnBtn: Button
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -109,8 +109,6 @@ class SettingsActivity : AppCompatActivity() {
         latestCountLabel = findViewById(R.id.latestCountLabel)
         latestCountSpinner = findViewById(R.id.latestCountSpinner)
         modelEdit = findViewById(R.id.modelEdit)
-        saveBtn = findViewById(R.id.saveBtn)
-        cancelBtn = findViewById(R.id.cancelBtn)
         testConnBtn = findViewById(R.id.testConnBtn)
 
         showKeyBtn.setOnClickListener {
@@ -125,55 +123,12 @@ class SettingsActivity : AppCompatActivity() {
             }
         }
 
-        saveBtn.setOnClickListener {
-            // Reject a bad base URL before touching anything else.
-            val apiBaseError = validateApiBase(apiBaseEdit.text.toString())
-            if (apiBaseError != null) {
-                apiBaseEdit.error = apiBaseError
-                return@setOnClickListener
+        // Leaving (back button or gesture) asks what to do with changes.
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                leave()
             }
-            apiBaseEdit.error = null
-            // Start from the latest persisted values, not the onCreate
-            // snapshot: fields this form doesn't edit (direction, toggled from
-            // the overlay meanwhile) must not be reverted. The same baseline
-            // decides whether the running pipeline needs a hot restart
-            // (mirrors `settings_window.py:SettingsDialog` →
-            // `main.py:open_settings`).
-            val prev = AppSettings.load(this)
-            settings = prev.copy()
-            applyFromUi()
-            settings.save(this)
-
-            // Playback, volume and appearance apply live through the
-            // service's prefs listener; only these need a new session.
-            // The language the model translates into matters, not which
-            // field produced it (target, or home language in b2a).
-            val affectsPipeline = prev.apiKey != settings.apiKey ||
-                prev.apiBase != settings.apiBase ||
-                prev.sessionTargets != settings.sessionTargets ||
-                prev.isAutoTwoWay != settings.isAutoTwoWay ||
-                prev.audioSource != settings.audioSource ||
-                prev.capturePackage != settings.capturePackage ||
-                prev.echoTargetLanguage != settings.echoTargetLanguage ||
-                prev.liveModel != settings.liveModel
-
-            if (affectsPipeline && LiveTranslateService.isPipelineRunning()) {
-                // Forward a restart intent to the service. The service is
-                // already in the foreground while the pipeline is active.
-                // Do not start it only to deliver a no-op restart command:
-                // Android 8+ requires startForegroundService callers to
-                // promote the service quickly, which ACTION_RESTART does
-                // not do when no pipeline is running.
-                ContextCompat.startForegroundService(
-                    this,
-                    LiveTranslateService.restartIntent(this)
-                )
-            }
-
-            setResult(RESULT_OK)
-            finish()
-        }
-        cancelBtn.setOnClickListener { finish() }
+        })
 
         testConnBtn.setOnClickListener {
             val apiKey = apiKeyEdit.text.toString().trim()
@@ -311,7 +266,7 @@ class SettingsActivity : AppCompatActivity() {
         captureAppBtn.text = captureAppLabel(pickedCapturePackage ?: settings.capturePackage)
         captureAppBtn.setOnClickListener { pickCaptureApp() }
 
-        volumeSlider.progress = (settings.playbackVolume * 100).toInt()
+        volumeSlider.progress = (settings.playbackVolume * 100).roundToInt()
         echoCheck.isChecked = settings.playTranslation
         echoSameLangCheck.isChecked = settings.echoTargetLanguage
         autoTwoWayCheck.isChecked = settings.autoTwoWay
@@ -319,7 +274,7 @@ class SettingsActivity : AppCompatActivity() {
         updateTwoWayControls()
         // Range 14..60, so shift by 14
         fontSlider.progress = (settings.fontSize - 14).coerceIn(0, 46)
-        opacitySlider.progress = (settings.bgOpacity * 100).toInt()
+        opacitySlider.progress = (settings.bgOpacity * 100).roundToInt()
         // Entries follow CaptionMode's declaration order.
         captionModeSpinner.adapter = ArrayAdapter(
             this, android.R.layout.simple_spinner_dropdown_item,
@@ -376,29 +331,125 @@ class SettingsActivity : AppCompatActivity() {
         }
     }
 
-    private fun applyFromUi() {
-        settings.apiKey = apiKeyEdit.text.toString().trim()
-        settings.apiBase = apiBaseEdit.text.toString().trim().ifBlank { AppSettings.DEFAULT_API_BASE }
+    /** Write the form's values into [s]; fields the form doesn't edit stay as they are. */
+    private fun applyFromUi(s: AppSettings) {
+        s.apiKey = apiKeyEdit.text.toString().trim()
+        s.apiBase = apiBaseEdit.text.toString().trim().ifBlank { AppSettings.DEFAULT_API_BASE }
         // targetLanguage only changes when a picker row was selected;
         // free-typed text that matches nothing is ignored.
-        pickedLanguage?.let { settings.targetLanguage = it }
-        pickedPairLanguage?.let { settings.pairLanguage = it }
-        settings.autoTwoWay = autoTwoWayCheck.isChecked
+        pickedLanguage?.let { s.targetLanguage = it }
+        pickedPairLanguage?.let { s.pairLanguage = it }
+        s.autoTwoWay = autoTwoWayCheck.isChecked
         // Without a two-way pair there is no direction; start a new pair
         // from its first direction (output = target language).
-        if (!settings.canToggleDirection) settings.liveDirection = "a2b"
-        settings.audioSource = if (sourceSpinner.selectedItemPosition == 1) "system" else "mic"
-        pickedCapturePackage?.let { settings.capturePackage = it }
-        settings.playbackVolume = volumeSlider.progress / 100f
-        settings.playTranslation = echoCheck.isChecked
-        settings.echoTargetLanguage = echoSameLangCheck.isChecked
-        settings.fontSize = (fontSlider.progress + 14).coerceIn(14, 60)
-        settings.bgOpacity = opacitySlider.progress / 100f
-        settings.captionMode = CaptionMode.values()[captionModeSpinner.selectedItemPosition]
-        settings.showLatestOnly = latestOnlyCheck.isChecked
-        settings.latestSentenceCount = latestCountSpinner.selectedItemPosition + 1
-        settings.liveModel = modelEdit.text.toString().trim()
+        if (!s.canToggleDirection) s.liveDirection = "a2b"
+        s.audioSource = if (sourceSpinner.selectedItemPosition == 1) "system" else "mic"
+        pickedCapturePackage?.let { s.capturePackage = it }
+        s.playbackVolume = volumeSlider.progress / 100f
+        s.playTranslation = echoCheck.isChecked
+        s.echoTargetLanguage = echoSameLangCheck.isChecked
+        s.fontSize = (fontSlider.progress + 14).coerceIn(14, 60)
+        s.bgOpacity = opacitySlider.progress / 100f
+        s.captionMode = CaptionMode.values()[captionModeSpinner.selectedItemPosition]
+        s.showLatestOnly = latestOnlyCheck.isChecked
+        s.latestSentenceCount = latestCountSpinner.selectedItemPosition + 1
+        s.liveModel = modelEdit.text.toString().trim()
             .ifBlank { AppSettings.DEFAULT_LIVE_MODEL }
+    }
+
+    /**
+     * The values this form edits, the way it shows them, so that opening
+     * and leaving it unchanged compares equal. Fields outside the form
+     * (direction, overlay geometry) are left out on purpose.
+     */
+    private fun formValues(s: AppSettings): List<Any> = listOf(
+        s.apiKey.trim(),
+        s.apiBase.trim().ifBlank { AppSettings.DEFAULT_API_BASE },
+        AppSettings.normalizeTargetLanguage(s.targetLanguage),
+        s.normalizedPairLanguage ?: "",
+        s.autoTwoWay,
+        s.audioSource,
+        s.capturePackage,
+        (s.playbackVolume * 100).roundToInt(),
+        s.playTranslation,
+        s.echoTargetLanguage,
+        s.fontSize.coerceIn(14, 60),
+        (s.bgOpacity * 100).roundToInt(),
+        s.captionMode,
+        s.showLatestOnly,
+        s.latestSentenceCount,
+        s.liveModel.trim().ifBlank { AppSettings.DEFAULT_LIVE_MODEL },
+    )
+
+    /**
+     * Back (button or gesture): leave right away if nothing changed, else
+     * ask whether to apply the changes, discard them, or keep editing.
+     * Compared against the latest saved settings, like [applyAndFinish].
+     */
+    private fun leave() {
+        val saved = AppSettings.load(this)
+        val edited = saved.copy().also { applyFromUi(it) }
+        if (formValues(edited) == formValues(saved)) {
+            finish()
+            return
+        }
+        MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.settings_unsaved_title)
+            .setPositiveButton(R.string.settings_apply) { _, _ -> applyAndFinish() }
+            .setNegativeButton(R.string.settings_discard) { _, _ -> finish() }
+            .setNeutralButton(R.string.settings_keep_editing, null)
+            .show()
+    }
+
+    /** Save the form and leave; a bad base URL keeps the page open with the error shown. */
+    private fun applyAndFinish() {
+        // Reject a bad base URL before touching anything else.
+        val apiBaseError = validateApiBase(apiBaseEdit.text.toString())
+        if (apiBaseError != null) {
+            apiBaseEdit.error = apiBaseError
+            apiBaseEdit.requestFocus()
+            return
+        }
+        apiBaseEdit.error = null
+        // Start from the latest persisted values, not the onCreate
+        // snapshot: fields this form doesn't edit (direction, toggled from
+        // the overlay meanwhile) must not be reverted. The same baseline
+        // decides whether the running pipeline needs a hot restart
+        // (mirrors `settings_window.py:SettingsDialog` →
+        // `main.py:open_settings`).
+        val prev = AppSettings.load(this)
+        val next = prev.copy().also { applyFromUi(it) }
+        next.save(this)
+        settings = next
+
+        // Playback, volume and appearance apply live through the
+        // service's prefs listener; only these need a new session.
+        // The languages the model translates into matter, not which
+        // field produced them (target, or the pair language in b2a).
+        val affectsPipeline = prev.apiKey != next.apiKey ||
+            prev.apiBase != next.apiBase ||
+            prev.sessionTargets != next.sessionTargets ||
+            prev.isAutoTwoWay != next.isAutoTwoWay ||
+            prev.audioSource != next.audioSource ||
+            prev.capturePackage != next.capturePackage ||
+            prev.echoTargetLanguage != next.echoTargetLanguage ||
+            prev.liveModel != next.liveModel
+
+        if (affectsPipeline && LiveTranslateService.isPipelineRunning()) {
+            // Forward a restart intent to the service. The service is
+            // already in the foreground while the pipeline is active.
+            // Do not start it only to deliver a no-op restart command:
+            // Android 8+ requires startForegroundService callers to
+            // promote the service quickly, which ACTION_RESTART does
+            // not do when no pipeline is running.
+            ContextCompat.startForegroundService(
+                this,
+                LiveTranslateService.restartIntent(this)
+            )
+        }
+
+        setResult(RESULT_OK)
+        finish()
     }
 
     /**
@@ -490,7 +541,9 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     override fun onSupportNavigateUp(): Boolean {
-        finish()
+        // No action bar today; should one come back, its up arrow must ask
+        // about unsaved changes like the back button does.
+        onBackPressedDispatcher.onBackPressed()
         return true
     }
 

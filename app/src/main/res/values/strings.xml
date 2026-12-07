@@ -133,6 +133,10 @@
     <string name="latest_sentence_count">Sentences shown</string>
     <string name="save">Save</string>
     <string name="cancel">Cancel</string>
+    <string name="settings_unsaved_title">Save your changes?</string>
+    <string name="settings_apply">Apply</string>
+    <string name="settings_discard">Discard</string>
+    <string name="settings_keep_editing">Keep editing</string>
 
     <!-- Permissions -->
     <string name="perm_overlay_rationale">Floating caption needs the "Display over other apps" permission.</string>
