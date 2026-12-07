@@ -33,11 +33,14 @@
         android:paddingHorizontal="18dp"
         android:paddingVertical="14dp">
 
-        <!-- Header: status dot + status text + lang badge + direction + minimize + close -->
+        <!-- Header: status dot + status text + lang badge + direction + minimize + close.
+             The end margin keeps the close button clear of the 28dp top-right
+             resize handle, which sits on top and would take its touches. -->
         <LinearLayout
             android:id="@+id/overlayHeader"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
+            android:layout_marginEnd="10dp"
             android:gravity="center_vertical"
             android:orientation="horizontal">
 
@@ -103,7 +106,9 @@
                 android:layout_marginStart="6dp"
                 android:background="@drawable/overlay_btn_secondary"
                 android:contentDescription="@string/overlay_close"
-                android:src="@android:drawable/ic_menu_close_clear_cancel"
+                android:padding="6dp"
+                android:scaleType="fitCenter"
+                android:src="@drawable/ic_overlay_close"
                 android:tint="@color/hud_text_primary" />
         </LinearLayout>
 
