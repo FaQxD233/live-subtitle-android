@@ -113,7 +113,9 @@
     <string name="translate_to">翻译到</string>
     <string name="pair_language">双向对话的另一种语言</string>
     <string name="pair_language_none">不使用（单向翻译）</string>
-    <string name="pair_language_hint">设置后，可在悬浮窗和主界面用 ⇄ 在两种语言之间切换输出。</string>
+    <string name="pair_language_hint">设置后，可在悬浮窗和主界面用 ⇄ 在两种语言之间切换输出，或在下面开启两个方向同时翻译。</string>
+    <string name="auto_two_way">自动识别说话方：两个方向同时翻译（两路会话，用量翻倍）</string>
+    <string name="auto_two_way_hint">双方各自得到对方语言的译文，「同语种输入也复述」固定关闭。用麦克风并外放译文时，手机说话期间麦克风不收音；戴耳机可以随时说话。刚开始的第一句偶尔会被同语言那一路再复述一遍。</string>
     <string name="language_search_hint">搜索语言…</string>
     <string name="test_connection">测试连接</string>
     <string name="testing_connection">测试中…</string>

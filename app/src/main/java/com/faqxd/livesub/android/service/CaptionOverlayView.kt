@@ -228,17 +228,37 @@ class CaptionOverlayView(
 
     fun setOutput(text: String?) {
         if (text.isNullOrEmpty()) return
-        outHistory = capHistory(outHistory + text, MAX_CAPTION_CHARS)
+        outHistory = capHistory(appendSegment(outHistory, text), MAX_CAPTION_CHARS)
         refreshOutput()
     }
 
     fun setInput(text: String?) {
         if (text.isNullOrEmpty()) return
-        inHistory = capHistory(inHistory + text, MAX_CAPTION_CHARS)
+        inHistory = capHistory(appendSegment(inHistory, text), MAX_CAPTION_CHARS)
         refreshInput()
         // Original-only mode shows the original in the main area.
         if (settings.captionMode == CaptionMode.ORIGINAL) refreshOutput()
     }
+
+    /**
+     * Start the next translation on a new line: in automatic two-way mode
+     * it comes from the other session, i.e. the other speaker's turn.
+     */
+    fun breakOutputLine() {
+        outHistory = withLineBreak(outHistory)
+    }
+
+    /** Start the next original on a new line (its session changed). */
+    fun breakInputLine() {
+        inHistory = withLineBreak(inHistory)
+    }
+
+    private fun withLineBreak(history: String): String =
+        if (history.isEmpty() || history.endsWith("\n")) history else history.trimEnd() + "\n"
+
+    /** A segment's leading space is only wanted within a line, not after a break. */
+    private fun appendSegment(history: String, segment: String): String =
+        if (history.endsWith("\n")) history + segment.trimStart() else history + segment
 
     /**
      * Show a status line. The caller supplies the [StatusKind] explicitly so
@@ -404,9 +424,10 @@ class CaptionOverlayView(
     private fun updateDirectionUi(s: AppSettings) {
         langBadge.text = s.directionLabel()
         miniLabel.text = langBadge.text
-        // The swap exists only for a two-way pair (see canToggleDirection).
+        // The swap exists only for a two-way pair translated one way at a
+        // time (see canSwapDirection).
         directionBtn.visibility =
-            if (s.canToggleDirection) View.VISIBLE else View.GONE
+            if (s.canSwapDirection) View.VISIBLE else View.GONE
     }
 
     // ---------- internals ----------

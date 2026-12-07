@@ -121,6 +121,15 @@ class TranscriptRecorder(
         tracks.values.forEach { closeLine(it, it.text.length) }
     }
 
+    /**
+     * End the line in progress of [stream] only, e.g. when its text starts
+     * coming from another Live session; the other stream's line goes on.
+     */
+    fun breakLine(stream: Stream) {
+        val track = tracks.getValue(stream)
+        closeLine(track, track.text.length)
+    }
+
     /** The session's entries in time order, including the lines still being written. */
     fun snapshot(): List<Entry> {
         val open = tracks.values.mapNotNull { it.line(it.text.length, it.text.length) }

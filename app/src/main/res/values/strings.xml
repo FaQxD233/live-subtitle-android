@@ -112,7 +112,9 @@
     <string name="translate_to">Translate to</string>
     <string name="pair_language">Two-way conversation: other language</string>
     <string name="pair_language_none">Not used (one-way)</string>
-    <string name="pair_language_hint">Set it to switch the output between the two languages with ⇄ on the overlay and the main screen.</string>
+    <string name="pair_language_hint">Set it to switch the output between the two languages with ⇄ on the overlay and the main screen, or to translate both ways at once below.</string>
+    <string name="auto_two_way">Detect who is speaking: translate both ways at once (two sessions, twice the usage)</string>
+    <string name="auto_two_way_hint">Each side gets the other\'s language, and repeating same-language input stays off. With the microphone and the translation played aloud, the microphone is muted while the phone speaks; with headphones you can talk any time. Right after a start, the first sentence may also be repeated in its own language.</string>
     <string name="language_search_hint">Search language…</string>
     <string name="test_connection">Test connection</string>
     <string name="testing_connection">Testing…</string>

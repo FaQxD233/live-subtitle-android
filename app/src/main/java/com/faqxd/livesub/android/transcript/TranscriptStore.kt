@@ -115,6 +115,8 @@ object TranscriptStore {
 
     fun breakLines() = recorder.breakLines()
 
+    fun breakLine(stream: TranscriptRecorder.Stream) = recorder.breakLine(stream)
+
     fun append(stream: TranscriptRecorder.Stream, text: String) = recorder.append(stream, text)
 
     /** The run in progress, including the lines still being written. */

@@ -102,6 +102,15 @@ class TranscriptRecorderTest {
     }
 
     @Test
+    fun breakLineClosesOnlyThatStream() {
+        at(0, "Bonjour", Stream.ORIGINAL)
+        at(100, "Hello")
+        recorder.breakLine(Stream.TRANSLATION)
+        assertEquals(listOf(translation(100, "Hello", 100)), lines())
+        assertEquals(Line(Stream.ORIGINAL, t(0), "Bonjour", t(0)), openLine())
+    }
+
+    @Test
     fun runWithoutCaptionsHasNoHeader() {
         assertTrue(recorder.snapshot().isEmpty())
         now = t(10_000)

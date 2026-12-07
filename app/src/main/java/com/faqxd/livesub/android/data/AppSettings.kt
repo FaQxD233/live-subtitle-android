@@ -53,6 +53,9 @@ enum class CaptionMode(val key: String) {
  *                          for one-way translation (no direction swap).
  *  - liveDirection       — Two-way only: "a2b" outputs the target language,
  *                          "b2a" outputs the pair language.
+ *  - autoTwoWay          — Two-way only: translate both ways at once, one
+ *                          Live session per output language, instead of
+ *                          swapping the direction by hand.
  */
 data class AppSettings(
     var apiKey: String = "",
@@ -71,6 +74,7 @@ data class AppSettings(
     var liveModel: String = DEFAULT_LIVE_MODEL,
     var pairLanguage: String = "",
     var liveDirection: String = "a2b",
+    var autoTwoWay: Boolean = false,
     // Persisted overlay geometry in WindowManager px; MIN_VALUE = unset.
     var overlayX: Int = Int.MIN_VALUE,
     var overlayY: Int = Int.MIN_VALUE,
@@ -97,6 +101,26 @@ data class AppSettings(
     val canToggleDirection: Boolean
         get() = normalizedPairLanguage.let { it != null && it != normalizedTargetLanguage }
 
+    /** Both directions at once (two sessions); needs a two-way pair. */
+    val isAutoTwoWay: Boolean
+        get() = autoTwoWay && canToggleDirection
+
+    /** Whether the ⇄ swap is offered: a two-way pair translated one way at a time. */
+    val canSwapDirection: Boolean
+        get() = canToggleDirection && !autoTwoWay
+
+    /**
+     * Output language of each Live session: just the current direction's,
+     * or in automatic two-way mode the target language and then the pair
+     * language.
+     */
+    val sessionTargets: List<String>
+        get() = if (isAutoTwoWay) {
+            listOfNotNull(normalizedTargetLanguage, normalizedPairLanguage)
+        } else {
+            listOf(effectiveTargetLanguage)
+        }
+
     /** Flip Live direction (a2b ↔ b2a) in place. */
     fun toggleDirection() {
         liveDirection = if (liveDirection == "b2a") "a2b" else "b2a"
@@ -105,13 +129,15 @@ data class AppSettings(
     /**
      * Human-readable direction badge shared by the main screen, the overlay
      * and the minimized pill: "中 → EN" (or reversed) for a two-way pair,
-     * or just "→ EN" for one-way translation, whatever the source.
+     * "中 ⇄ EN" when both ways run at once, or just "→ EN" for one-way
+     * translation, whatever the source.
      */
     fun directionLabel(): String {
         val targetName = Languages.shortNameFor(normalizedTargetLanguage)
         val pair = normalizedPairLanguage
         if (pair == null || !canToggleDirection) return "→ $targetName"
         val pairName = Languages.shortNameFor(pair)
+        if (autoTwoWay) return "$targetName ⇄ $pairName"
         return if (liveDirection == "b2a") "$targetName → $pairName" else "$pairName → $targetName"
     }
 
@@ -192,6 +218,7 @@ data class AppSettings(
                         normalizeTargetLanguage(migratedTargetLanguage) != SIMPLIFIED_CHINESE
                     ) SIMPLIFIED_CHINESE else "",
                 liveDirection = normalizeDirection(rawDirection),
+                autoTwoWay = prefs.getBoolean("auto_two_way", false),
                 overlayX = prefs.getInt("overlay_x", Int.MIN_VALUE),
                 overlayY = prefs.getInt("overlay_y", Int.MIN_VALUE),
                 overlayWidth = prefs.getInt("overlay_width", Int.MIN_VALUE),
@@ -279,6 +306,7 @@ data class AppSettings(
             putInt("settings_version", SETTINGS_VERSION)
             putString("pair_language", normalizedPairLanguage ?: "")
             putString("live_direction", normalizeDirection(liveDirection))
+            putBoolean("auto_two_way", autoTwoWay)
             putString("mode", "live")
             remove("bili_model")
             remove("bili_direction")

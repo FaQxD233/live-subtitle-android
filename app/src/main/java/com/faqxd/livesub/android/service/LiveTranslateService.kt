@@ -192,6 +192,7 @@ class LiveTranslateService : Service() {
         // Translation playback switches on or off without a new session.
         if (running) {
             if (s.playTranslation) startPlayer(s) else stopPlayer()
+            updateHalfDuplex(s)
         }
         player?.setVolume(s.playbackVolume)
         // The caption mode decides what the main screen mirrors, too.
@@ -418,23 +419,44 @@ class LiveTranslateService : Service() {
         startClock()
         startStatusTicker()
 
-        // Audio reaches the links through [routeAudio] once capture starts,
-        // i.e. once the first of them is ready (see onStateChanged).
-        links = listOf(
+        // One link per output language: the current direction's, or in
+        // automatic two-way mode one into each language of the pair, where
+        // repeating same-language input would make both links speak at once.
+        // Audio reaches them through [routeAudio] once capture starts, i.e.
+        // once the first of them is ready (see onStateChanged).
+        val echo = if (s.isAutoTwoWay) false else s.echoTargetLanguage
+        links = s.sessionTargets.mapIndexed { index, language ->
             LiveLink(
-                index = 0,
+                index = index,
                 config = LiveLink.Config(
                     apiKey = s.apiKey,
                     apiBase = s.apiBase,
                     liveModel = s.liveModel,
-                    targetLanguage = s.effectiveTargetLanguage,
-                    echoTargetLanguage = s.echoTargetLanguage,
+                    targetLanguage = language,
+                    echoTargetLanguage = echo,
                 ),
                 scope = scope,
                 callbacks = linkCallbacks,
             )
-        )
+        }
+        // Lines from before a pause end here.
+        TranscriptStore.breakLines()
+        originalSource = null
+        translationSource = null
+        updateHalfDuplex(s)
         links.forEach { it.start() }
+    }
+
+    /**
+     * Half-duplex: in automatic two-way mode with the microphone and the
+     * translation played aloud, the microphone would hear the phone speak a
+     * translation and the other link would translate it back, over and
+     * over. While translated speech comes out of the built-in loudspeaker,
+     * [routeAudio] sends silence instead. Headphones and system audio (our
+     * own playback is never captured) need none of this.
+     */
+    private fun updateHalfDuplex(s: AppSettings) {
+        halfDuplex = links.size > 1 && s.audioSource == "mic" && s.playTranslation
     }
 
     /** Start translation playback; no-op while it is already playing. */
@@ -598,9 +620,21 @@ class LiveTranslateService : Service() {
     @Volatile private var lastDropAtMs = -DROP_WARNING_MS
     private var statusTicker: Job? = null
 
+    // Automatic two-way: the links that the current original line and the
+    // current translation line come from (main thread).
+    private var originalSource: LiveLink? = null
+    private var translationSource: LiveLink? = null
+    // Mute the microphone while a translation plays aloud (see updateHalfDuplex).
+    @Volatile private var halfDuplex = false
+
     /** Capture thread: hand a chunk to every link (each sends or holds it). */
     private fun routeAudio(pcm16: ByteArray) {
-        links.forEach { it.send(pcm16) }
+        val chunk = if (halfDuplex && player?.isAudibleOnSpeaker() == true) {
+            ByteArray(pcm16.size)
+        } else {
+            pcm16
+        }
+        links.forEach { it.send(chunk) }
     }
 
     private fun stopLinks() {
@@ -869,12 +903,25 @@ class LiveTranslateService : Service() {
         }
 
         override fun onSessionStarted(link: LiveLink) {
-            // Text from the new session starts new transcript lines.
-            TranscriptStore.breakLines()
+            // Text from the new session starts new transcript lines — only
+            // in the lines this link was writing, so in two-way mode the
+            // other link's translation in progress goes on.
+            if (originalSource === link) TranscriptStore.breakLine(TranscriptRecorder.Stream.ORIGINAL)
+            if (translationSource === link) TranscriptStore.breakLine(TranscriptRecorder.Stream.TRANSLATION)
         }
 
         override fun onInputTranscript(link: LiveLink, text: String) {
             if (!running) return
+            // Every link transcribes the same input, so the original comes
+            // from one of them: the first (target language) one, or while it
+            // isn't ready, the next ready one.
+            val source = links.firstOrNull { it.isConnected } ?: link
+            if (link !== source) return
+            if (originalSource != null && originalSource !== link) {
+                TranscriptStore.breakLine(TranscriptRecorder.Stream.ORIGINAL)
+                overlay?.breakInputLine()
+            }
+            originalSource = link
             overlay?.setInput(text)
             TranscriptStore.append(TranscriptRecorder.Stream.ORIGINAL, text)
             publishState()
@@ -882,6 +929,12 @@ class LiveTranslateService : Service() {
 
         override fun onOutputTranscript(link: LiveLink, text: String) {
             if (!running) return
+            // Two-way: the other link speaking is the other side's turn.
+            if (translationSource != null && translationSource !== link) {
+                TranscriptStore.breakLine(TranscriptRecorder.Stream.TRANSLATION)
+                overlay?.breakOutputLine()
+            }
+            translationSource = link
             overlay?.setOutput(text)
             TranscriptStore.append(TranscriptRecorder.Stream.TRANSLATION, text)
             publishState()
@@ -889,16 +942,18 @@ class LiveTranslateService : Service() {
 
         override fun onAudioChunk(link: LiveLink, pcm16: ByteArray) {
             // AudioTrack writes are blocking; the player's own thread does
-            // them, so the socket thread only queues.
-            player?.enqueuePcm16(pcm16)
+            // them, so the socket thread only queues. Each link is its own
+            // source, mixed with the other.
+            player?.enqueuePcm16(pcm16, source = link.index)
         }
 
         override fun onInterrupted(link: LiveLink) {
-            // The user talked over the model: anything still queued is stale
-            // and must not keep playing. Flushed right here on the socket
-            // thread (the player is thread-safe) — a flush posted to the main
+            // The user talked over the model: anything still queued from
+            // this link is stale and must not keep playing; the other link's
+            // translation plays on. Flushed right here on the socket thread
+            // (the player is thread-safe) — a flush posted to the main
             // thread could also wipe newer audio queued meanwhile.
-            player?.flush()
+            player?.flush(source = link.index)
         }
 
         override fun onFailed(link: LiveLink, reason: String, retried: Boolean) {

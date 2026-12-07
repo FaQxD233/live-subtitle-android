@@ -187,9 +187,10 @@ class MainActivity : AppCompatActivity() {
 
     private fun applySettingsToUi() {
         langBadge.text = settings.directionLabel()
-        // The swap exists only for a two-way pair (see canToggleDirection).
+        // The swap exists only for a two-way pair translated one way at a
+        // time (see canSwapDirection).
         directionBtn.visibility =
-            if (settings.canToggleDirection) View.VISIBLE else View.GONE
+            if (settings.canSwapDirection) View.VISIBLE else View.GONE
         // Only bilingual mode has a second (original) area; otherwise the
         // main caption — the original itself in original-only mode, as on
         // the overlay — takes the whole card.
