@@ -56,6 +56,11 @@ class GeminiClient(
          * makes sense (network blip) or is pointless (bad key, bad request).
          */
         fun onDisconnected(reason: String, retryable: Boolean)
+        /**
+         * A live audio chunk was dropped because the send queue is backed
+         * up (see [sendAudio]). Called on the sending thread.
+         */
+        fun onAudioDropped()
     }
 
     @Volatile private var ws: WebSocket? = null
@@ -169,8 +174,23 @@ class GeminiClient(
         ws = null
     }
 
-    /** Thread-safe: enqueue a PCM16 audio chunk for sending. */
-    fun sendAudio(pcm16: ByteArray) {
+    // Bytes of held-back audio sent past the backlog limit (see sendAudio).
+    private var flushAllowance = 0L
+
+    /**
+     * Thread-safe: enqueue a PCM16 audio chunk for sending.
+     *
+     * A [droppable] (live) chunk is dropped while more than
+     * [MAX_QUEUED_CHUNKS] chunks' worth of messages wait in OkHttp's send
+     * queue: the network can't keep up, and queuing more would only make
+     * the captions lag further behind. Audio held back during a session
+     * swap or reconnect is flushed with `droppable = false`; it is always
+     * queued and raises the limit by its size until the queue has drained
+     * below the base limit again, so the live chunks right behind such a
+     * flush aren't taken for a backlog.
+     */
+    @Synchronized
+    fun sendAudio(pcm16: ByteArray, droppable: Boolean = true) {
         if (pcm16.isEmpty()) return
         val socket = ws ?: return
         if (!running) return
@@ -184,6 +204,17 @@ class GeminiClient(
                 })
             })
         }.toString()
+        val queued = socket.queueSize()
+        val limit = MAX_QUEUED_CHUNKS.toLong() * msg.length
+        if (droppable) {
+            if (queued <= limit) flushAllowance = 0
+            if (queued > limit + flushAllowance) {
+                listener.onAudioDropped()
+                return
+            }
+        } else {
+            flushAllowance += msg.length
+        }
         if (!socket.send(msg)) {
             Log.w(TAG, "sendAudio failed: websocket queue rejected audio chunk")
             running = false
@@ -393,6 +424,13 @@ class GeminiClient(
          */
         private const val COMPRESSION_TRIGGER_TOKENS = "8192"
         private const val COMPRESSION_TARGET_TOKENS = "2048"
+
+        /**
+         * Live audio queued beyond this many chunks (100 ms each, so about
+         * 2 s) is dropped instead of sent late; the Windows client uses the
+         * same limit of 20 pending sends.
+         */
+        private const val MAX_QUEUED_CHUNKS = 20
 
         /**
          * Close codes worth an automatic reconnect (mirrors the Windows

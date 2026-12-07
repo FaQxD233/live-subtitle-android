@@ -21,6 +21,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import android.widget.Toast
 import androidx.annotation.RequiresApi
@@ -34,6 +35,8 @@ import com.faqxd.livesub.android.data.AppSettings
 import com.faqxd.livesub.android.service.CaptionOverlayView.StatusKind
 import com.faqxd.livesub.android.transcript.TranscriptRecorder
 import com.faqxd.livesub.android.transcript.TranscriptStore
+import java.util.Locale
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -384,6 +387,7 @@ class LiveTranslateService : Service() {
         overlay?.setRunningState(true)
         updateNotification(running = true)
         LiveTileService.requestUpdate(this)
+        startStatusTicker()
 
         // Audio reaches the links through [routeAudio] once capture starts,
         // i.e. once the first of them is ready (see onStateChanged).
@@ -515,9 +519,31 @@ class LiveTranslateService : Service() {
                 getString(R.string.status_connecting) to StatusKind.CONNECTING
             current.any { it.state == LiveLink.State.SETTING_UP } ->
                 getString(R.string.status_session_setup) to StatusKind.CONNECTING
+            // Audio was dropped lately: keep saying so for a while, or the
+            // next refresh would wipe the warning before anyone reads it.
+            SystemClock.elapsedRealtime() - lastDropAtMs < DROP_WARNING_MS -> getString(
+                R.string.status_network_slow,
+                String.format(Locale.getDefault(), "%.1f", droppedChunks.get() / 10.0),
+            ) to StatusKind.CONNECTING
             else -> connectedStatusText() to StatusKind.CONNECTED
         }
         setOverlayStatus(text, kind)
+    }
+
+    /** Refresh the running pipeline's status every second (expiring warnings). */
+    private fun startStatusTicker() {
+        statusTicker?.cancel()
+        statusTicker = scope.launch {
+            while (true) {
+                delay(1000)
+                refreshStatus()
+            }
+        }
+    }
+
+    private fun stopStatusTicker() {
+        statusTicker?.cancel()
+        statusTicker = null
     }
 
     // ---------- audio routing ----------
@@ -526,6 +552,11 @@ class LiveTranslateService : Service() {
     private var captureGeneration = 0
     // The current capture reported lasting silence (see connectedStatusText).
     private var audioSilent = false
+    // Live chunks (100 ms each) dropped this run because the network
+    // couldn't keep up, and when the last one was; written on the capture thread.
+    private val droppedChunks = AtomicInteger()
+    @Volatile private var lastDropAtMs = -DROP_WARNING_MS
+    private var statusTicker: Job? = null
 
     /** Capture thread: hand a chunk to every link (each sends or holds it). */
     private fun routeAudio(pcm16: ByteArray) {
@@ -541,6 +572,7 @@ class LiveTranslateService : Service() {
     private fun failPipeline(status: String, teardownProjectionGrant: Boolean = false) {
         running = false
         pipelineRunning = false
+        stopStatusTicker()
         stopLinks()
         stopCapture()
         stopPlayer()
@@ -561,6 +593,7 @@ class LiveTranslateService : Service() {
         }
         running = false
         pipelineRunning = false
+        stopStatusTicker()
         stopLinks()
         stopCapture()
         stopPlayer()
@@ -821,6 +854,12 @@ class LiveTranslateService : Service() {
             ).take(80)
             failPipeline(status)
         }
+
+        override fun onAudioDropped(link: LiveLink) {
+            // Shown by the next status refresh (at most a second away).
+            droppedChunks.incrementAndGet()
+            lastDropAtMs = SystemClock.elapsedRealtime()
+        }
     }
 
     // ---------- notification ----------
@@ -926,6 +965,8 @@ class LiveTranslateService : Service() {
         private const val TAG = "LiveTranslateService"
         private const val CHANNEL_ID = "live_translate"
         private const val NOTIF_ID = 1
+        /** How long the status keeps saying audio was dropped after the last drop. */
+        private const val DROP_WARNING_MS = 5_000L
 
         const val ACTION_START = "com.faqxd.livesub.android.START"
         const val ACTION_STOP = "com.faqxd.livesub.android.STOP"

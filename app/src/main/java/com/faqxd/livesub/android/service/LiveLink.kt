@@ -73,6 +73,8 @@ class LiveLink(
          * reconnect attempt ([retried]). It is stopped already.
          */
         fun onFailed(link: LiveLink, reason: String, retried: Boolean)
+        /** Capture thread: a live chunk was dropped, the network can't keep up. */
+        fun onAudioDropped(link: LiveLink)
     }
 
     @Volatile var state: State = State.CONNECTING
@@ -188,7 +190,8 @@ class LiveLink(
         connectedAtMs = SystemClock.elapsedRealtime()
         isReconnecting = false
         synchronized(audioLock) {
-            while (held.isNotEmpty()) c.sendAudio(held.removeFirst())
+            // Not droppable: this is the speech of the swap or the outage.
+            while (held.isNotEmpty()) c.sendAudio(held.removeFirst(), droppable = false)
             sink = c
         }
         setState(State.CONNECTED)
@@ -298,6 +301,10 @@ class LiveLink(
 
         override fun onDisconnected(reason: String, retryable: Boolean) {
             scope.launch { if (isCurrent()) handleDropped(reason, retryable) }
+        }
+
+        override fun onAudioDropped() {
+            if (isCurrent()) callbacks.onAudioDropped(this@LiveLink)
         }
     }
 
