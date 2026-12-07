@@ -61,6 +61,12 @@ class GeminiClient(
          * up (see [sendAudio]). Called on the sending thread.
          */
         fun onAudioDropped()
+        /**
+         * Token use reported by the server: each message counts only its
+         * own increment (about 25 + 25 tokens a second of audio, measured
+         * on Gemini 4), so the caller sums them up.
+         */
+        fun onUsage(promptTokens: Int, responseTokens: Int)
     }
 
     @Volatile private var ws: WebSocket? = null
@@ -287,6 +293,14 @@ class GeminiClient(
             // Malformed frames only matter for debugging; don't spam the UI.
             Log.w(TAG, "parse failed: ${e.message}")
             return
+        }
+
+        // Usage may ride along with any of the message types below.
+        root.optJSONObject("usageMetadata")?.let { usage ->
+            listener.onUsage(
+                usage.optInt("promptTokenCount", 0),
+                usage.optInt("responseTokenCount", 0),
+            )
         }
 
         // Error

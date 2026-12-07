@@ -65,6 +65,17 @@
                     android:textSize="14sp" />
             </LinearLayout>
 
+            <!-- Time and tokens of the current (or last) run. -->
+            <TextView
+                android:id="@+id/usageText"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="22dp"
+                android:layout_marginTop="4dp"
+                android:textColor="@color/text_secondary_light"
+                android:textSize="12sp"
+                android:visibility="gone" />
+
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"

@@ -43,6 +43,7 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var statusDot: View
     private lateinit var statusText: TextView
+    private lateinit var usageText: TextView
     private lateinit var langBadge: TextView
     private lateinit var outputScroll: ScrollView
     private lateinit var outputView: TextView
@@ -110,6 +111,7 @@ class MainActivity : AppCompatActivity() {
 
         statusDot = findViewById(R.id.statusDot)
         statusText = findViewById(R.id.statusText)
+        usageText = findViewById(R.id.usageText)
         langBadge = findViewById(R.id.langBadge)
         outputScroll = findViewById(R.id.outputScroll)
         outputView = findViewById(R.id.outputView)
@@ -219,6 +221,17 @@ class MainActivity : AppCompatActivity() {
         }
         statusDot.background?.setTint(ContextCompat.getColor(this, colorRes))
         statusText.text = s.status.ifEmpty { getString(R.string.status_idle) }
+        // Time and tokens of this run; kept after it stops, until the next one.
+        val hasUsage = s.elapsedMs > 0 || s.promptTokens > 0 || s.responseTokens > 0
+        usageText.visibility = if (hasUsage) View.VISIBLE else View.GONE
+        if (hasUsage) {
+            usageText.text = getString(
+                R.string.usage_summary,
+                PipelineState.formatElapsed(s.elapsedMs),
+                PipelineState.formatTokens(s.promptTokens),
+                PipelineState.formatTokens(s.responseTokens),
+            )
+        }
         val output = s.output.ifEmpty { "—" }
         if (outputView.text.toString() != output) {
             outputView.text = output

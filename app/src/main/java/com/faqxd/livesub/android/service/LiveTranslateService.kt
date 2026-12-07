@@ -37,6 +37,7 @@ import com.faqxd.livesub.android.transcript.TranscriptRecorder
 import com.faqxd.livesub.android.transcript.TranscriptStore
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -220,8 +221,34 @@ class LiveTranslateService : Service() {
                 status = lastStateStatus,
                 input = overlay?.currentInput ?: "",
                 output = overlay?.currentOutput ?: "",
+                elapsedMs = elapsedMs(),
+                promptTokens = promptTokens.get(),
+                responseTokens = responseTokens.get(),
             )
         )
+    }
+
+    // ---------- time and tokens of this run ----------
+
+    // A run is this service's life, so a new one starts from zero; pauses
+    // don't count. Tokens are added on the socket threads.
+    private var activeMsBefore = 0L
+    private var activeSinceMs = 0L
+    private val promptTokens = AtomicLong()
+    private val responseTokens = AtomicLong()
+
+    /** Time the pipeline has been on during this run. */
+    private fun elapsedMs(): Long =
+        activeMsBefore + if (activeSinceMs > 0) SystemClock.elapsedRealtime() - activeSinceMs else 0L
+
+    private fun startClock() {
+        if (activeSinceMs == 0L) activeSinceMs = SystemClock.elapsedRealtime()
+    }
+
+    private fun stopClock() {
+        if (activeSinceMs == 0L) return
+        activeMsBefore += SystemClock.elapsedRealtime() - activeSinceMs
+        activeSinceMs = 0L
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -387,6 +414,7 @@ class LiveTranslateService : Service() {
         overlay?.setRunningState(true)
         updateNotification(running = true)
         LiveTileService.requestUpdate(this)
+        startClock()
         startStatusTicker()
 
         // Audio reaches the links through [routeAudio] once capture starts,
@@ -527,7 +555,7 @@ class LiveTranslateService : Service() {
             ) to StatusKind.CONNECTING
             else -> connectedStatusText() to StatusKind.CONNECTED
         }
-        setOverlayStatus(text, kind)
+        setOverlayStatus("$text · ${PipelineState.formatElapsed(elapsedMs())}", kind)
     }
 
     /** Refresh the running pipeline's status every second (expiring warnings). */
@@ -572,6 +600,7 @@ class LiveTranslateService : Service() {
     private fun failPipeline(status: String, teardownProjectionGrant: Boolean = false) {
         running = false
         pipelineRunning = false
+        stopClock()
         stopStatusTicker()
         stopLinks()
         stopCapture()
@@ -593,6 +622,7 @@ class LiveTranslateService : Service() {
         }
         running = false
         pipelineRunning = false
+        stopClock()
         stopStatusTicker()
         stopLinks()
         stopCapture()
@@ -859,6 +889,12 @@ class LiveTranslateService : Service() {
             // Shown by the next status refresh (at most a second away).
             droppedChunks.incrementAndGet()
             lastDropAtMs = SystemClock.elapsedRealtime()
+        }
+
+        override fun onUsage(link: LiveLink, promptTokens: Int, responseTokens: Int) {
+            // Published with the next status refresh.
+            this@LiveTranslateService.promptTokens.addAndGet(promptTokens.toLong())
+            this@LiveTranslateService.responseTokens.addAndGet(responseTokens.toLong())
         }
     }
 

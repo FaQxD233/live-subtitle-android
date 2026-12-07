@@ -75,6 +75,8 @@ class LiveLink(
         fun onFailed(link: LiveLink, reason: String, retried: Boolean)
         /** Capture thread: a live chunk was dropped, the network can't keep up. */
         fun onAudioDropped(link: LiveLink)
+        /** Socket thread: tokens used since the last report. */
+        fun onUsage(link: LiveLink, promptTokens: Int, responseTokens: Int)
     }
 
     @Volatile var state: State = State.CONNECTING
@@ -305,6 +307,11 @@ class LiveLink(
 
         override fun onAudioDropped() {
             if (isCurrent()) callbacks.onAudioDropped(this@LiveLink)
+        }
+
+        override fun onUsage(promptTokens: Int, responseTokens: Int) {
+            // Billed whether or not the session is still current.
+            callbacks.onUsage(this@LiveLink, promptTokens, responseTokens)
         }
     }
 
