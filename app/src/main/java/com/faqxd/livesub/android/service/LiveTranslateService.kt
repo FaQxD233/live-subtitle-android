@@ -21,7 +21,6 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
-import android.os.SystemClock
 import android.util.Log
 import android.widget.Toast
 import androidx.annotation.RequiresApi
@@ -32,7 +31,6 @@ import com.faqxd.livesub.android.R
 import com.faqxd.livesub.android.audio.AudioCapture
 import com.faqxd.livesub.android.audio.AudioPlayer
 import com.faqxd.livesub.android.data.AppSettings
-import com.faqxd.livesub.android.gemini.GeminiClient
 import com.faqxd.livesub.android.service.CaptionOverlayView.StatusKind
 import com.faqxd.livesub.android.transcript.TranscriptRecorder
 import com.faqxd.livesub.android.transcript.TranscriptStore
@@ -47,7 +45,8 @@ import kotlinx.coroutines.launch
  * Foreground service that runs the live-translate pipeline.
  *
  * Equivalent of [main.py:LiveBuddyApp]:
- *  - Owns [GeminiClient], [AudioCapture], [AudioPlayer], [CaptionOverlayView].
+ *  - Owns the [LiveLink]s (Gemini Live sessions), [AudioCapture],
+ *    [AudioPlayer] and [CaptionOverlayView].
  *  - Started via [ACTION_START] from [MainActivity]; stopped via [ACTION_STOP]
  *    or system swipe-away (we re-launch the foreground notification).
  *  - Audio source is taken from [AppSettings.audioSource]:
@@ -55,6 +54,10 @@ import kotlinx.coroutines.launch
  *      * "system"  → MediaProjection loopback. The projection token is
  *                    forwarded to the service via the intent extra
  *                    [EXTRA_RESULT_CODE] / [EXTRA_RESULT_DATA].
+ *
+ * The pipeline is one capture and one player shared by its links; each
+ * link swaps sessions and reconnects on its own and holds the captured
+ * audio meanwhile, so capture and playback keep running through both.
  *
  * The HUD overlay is added as soon as the service starts, so the user sees
  * the floating panel immediately, even before the WebSocket connects.
@@ -64,12 +67,16 @@ class LiveTranslateService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var settings: AppSettings? = null
     private var overlay: CaptionOverlayView? = null
-    private var client: GeminiClient? = null
     private var capture: AudioCapture? = null
     // Read on the socket thread (audio chunks, interruptions).
     @Volatile private var player: AudioPlayer? = null
     private var mediaProjection: MediaProjection? = null
+    // The pipeline is on: from a start until a pause, stop or failure,
+    // reconnects included.
     @Volatile private var running = false
+    // The Live links of the running pipeline, one per output language.
+    // Replaced, never changed in place: the capture thread reads it.
+    @Volatile private var links: List<LiveLink> = emptyList()
     private val notificationManager by lazy {
         getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
     }
@@ -79,25 +86,10 @@ class LiveTranslateService : Service() {
     // the run so far, and when the service ends the run is kept for the
     // transcript list (journaled, so it survives process death too).
 
-    // Auto-reconnect state for unexpected WebSocket disconnects.
-    private var reconnectJob: Job? = null
-    private var reconnectAttempts = 0
-    // [SystemClock.elapsedRealtime] of the last successful connection.
-    // A disconnect after the connection stayed up for RECONNECT_STABLE_MS
-    // counts as healthy and resets the backoff; a connection that drops
-    // sooner does not, so a server that kills sessions right after setup
-    // can't keep us reconnecting forever.
-    @Volatile private var connectedAtMs = 0L
-    // Latest resumable-session handle issued by the server. Kept across
-    // reconnects / deliberate restarts so the session context continues;
-    // cleared on permanent failure, explicit stop, and a connection that
-    // drops before it proves stable (see onDisconnected).
-    @Volatile private var resumptionHandle: String? = null
-
     // Cached MediaProjection grant from the most recent ACTION_START.
-    // Reused by every later start path (restart, toggle, reconnect, a start
-    // without a fresh consent) so the user doesn't have to re-grant
-    // system-audio capture.
+    // Reused by every later start path (restart, toggle, a start without a
+    // fresh consent) so the user doesn't have to re-grant system-audio
+    // capture.
     private var lastResultCode: Int = 0
     private var lastResultData: Intent? = null
         set(value) {
@@ -105,9 +97,6 @@ class LiveTranslateService : Service() {
             projectionGrantCached = value != null
         }
 
-    // Incremented whenever a new WebSocket session starts or the current
-    // pipeline is invalidated. Late callbacks from old sessions are ignored.
-    @Volatile private var currentSessionId: Int = 0
     private var pendingCaptureResultCode: Int = 0
     private var pendingCaptureResultData: Intent? = null
 
@@ -152,18 +141,13 @@ class LiveTranslateService : Service() {
 
     /**
      * When a network comes back after an outage, most likely the disconnect
-     * reason is gone: skip the remaining reconnect backoff and retry right
-     * away. Only kicks in while a reconnect is pending — an idle/paused
-     * pipeline is never auto-started.
+     * reason is gone: links waiting out a reconnect backoff retry right
+     * away. A paused pipeline is never auto-started.
      */
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
             scope.launch {
-                if (!running && reconnectJob != null) {
-                    Log.i(TAG, "network available — reconnecting immediately")
-                    cancelReconnect()
-                    startPipelineWithCachedGrant()
-                }
+                if (running) links.forEach { it.reconnectNow() }
             }
         }
     }
@@ -250,7 +234,6 @@ class LiveTranslateService : Service() {
                 // A start without a fresh consent (quick settings tile, or
                 // the main screen while this service still holds a live
                 // grant) reuses the cached one, like the overlay's Start.
-                cancelReconnect()
                 startPipelineWithCachedGrant()
             }
             ACTION_STOP -> shutdown()
@@ -279,7 +262,7 @@ class LiveTranslateService : Service() {
         s.save(this)
         settings = s
         overlay?.refreshDirection(s)
-        if (!running && reconnectJob == null) return
+        if (!running) return
         Log.i(TAG, "toggleDirection: newDir=${s.liveDirection} — restarting the pipeline")
         // Re-use the cached MediaProjection token if any, so system-audio
         // mode doesn't need to re-prompt the user.
@@ -399,37 +382,26 @@ class LiveTranslateService : Service() {
         running = true
         pipelineRunning = true
         overlay?.setRunningState(true)
-        setOverlayStatus(getString(R.string.status_connecting), StatusKind.CONNECTING)
         updateNotification(running = true)
         LiveTileService.requestUpdate(this)
 
-        try {
-            startSession(s)
-        } catch (e: Exception) {
-            Log.e(TAG, "Gemini client start failed", e)
-            failPipeline(getString(R.string.status_start_failed, e.message ?: e.javaClass.simpleName))
-        }
-    }
-
-    /**
-     * Open a Live session with [s] and the latest resumption handle. Audio
-     * reaches it through [routeAudio] once the server acknowledges the
-     * setup (see onConnected). Throws if the client can't start.
-     */
-    private fun startSession(s: AppSettings) {
-        val sessionId = ++currentSessionId
-        // Text from the new session starts new transcript lines.
-        TranscriptStore.breakLines()
-        val c = GeminiClient(listener = createClientListener(sessionId)).also { client = it }
-        c.configure(
-            apiKey = s.apiKey,
-            targetLang = s.effectiveTargetLanguage,
-            echoTargetLanguage = s.echoTargetLanguage,
-            apiBase = s.apiBase,
-            liveModel = s.liveModel,
-            resumptionHandle = resumptionHandle,
+        // Audio reaches the links through [routeAudio] once capture starts,
+        // i.e. once the first of them is ready (see onStateChanged).
+        links = listOf(
+            LiveLink(
+                index = 0,
+                config = LiveLink.Config(
+                    apiKey = s.apiKey,
+                    apiBase = s.apiBase,
+                    liveModel = s.liveModel,
+                    targetLanguage = s.effectiveTargetLanguage,
+                    echoTargetLanguage = s.echoTargetLanguage,
+                ),
+                scope = scope,
+                callbacks = linkCallbacks,
+            )
         )
-        c.start()
+        links.forEach { it.start() }
     }
 
     /** Start translation playback; no-op while it is already playing. */
@@ -450,8 +422,8 @@ class LiveTranslateService : Service() {
 
     /**
      * Start capturing for the running pipeline. No-op while a capture is
-     * already running — it outlives goAway session swaps. Chunks go through
-     * [routeAudio] to whichever session is current.
+     * already running — it outlives session swaps and reconnects. Chunks
+     * go through [routeAudio] to every link.
      */
     private fun startCapture() {
         if (!running || capture != null) return
@@ -480,11 +452,7 @@ class LiveTranslateService : Service() {
                 scope.launch {
                     if (generation == captureGeneration) {
                         audioSilent = silent
-                        // Only a plain connected state is replaced; connecting
-                        // and error statuses stay as they are.
-                        if (running && lastStateKind == StatusKind.CONNECTED) {
-                            setOverlayStatus(connectedStatusText(), StatusKind.CONNECTED)
-                        }
+                        refreshStatus()
                     }
                 }
             },
@@ -508,10 +476,8 @@ class LiveTranslateService : Service() {
         }
     }
 
-    /** Stop capturing and drop any audio held back for a session swap. */
     private fun stopCapture() {
         captureGeneration++
-        detachAudio(hold = false)
         try { capture?.stop() } catch (_: Exception) {}
         capture = null
         audioSilent = false
@@ -527,63 +493,57 @@ class LiveTranslateService : Service() {
     private fun connectedStatusText(): String =
         getString(if (audioSilent) R.string.status_no_audio else R.string.status_connected)
 
+    /**
+     * Show the running pipeline's state, worked out from its links: a link
+     * waiting to reconnect or setting up a session makes it yellow, all of
+     * them ready makes it green.
+     */
+    private fun refreshStatus() {
+        if (!running) return
+        val current = links
+        val waiting = current.firstOrNull { it.state == LiveLink.State.WAITING_TO_RECONNECT }
+        val (text, kind) = when {
+            waiting != null -> getString(
+                R.string.status_reconnecting,
+                (waiting.reconnectDelayMs / 1000).toInt(),
+                waiting.reconnectAttempt,
+                LiveLink.MAX_RECONNECT_ATTEMPTS,
+            ) to StatusKind.CONNECTING
+            current.any { it.isReconnecting } ->
+                getString(R.string.status_reconnecting_now) to StatusKind.CONNECTING
+            current.any { it.state == LiveLink.State.CONNECTING } ->
+                getString(R.string.status_connecting) to StatusKind.CONNECTING
+            current.any { it.state == LiveLink.State.SETTING_UP } ->
+                getString(R.string.status_session_setup) to StatusKind.CONNECTING
+            else -> connectedStatusText() to StatusKind.CONNECTED
+        }
+        setOverlayStatus(text, kind)
+    }
+
     // ---------- audio routing ----------
 
-    // Capture outlives a goAway session swap: chunks recorded while the
-    // replacement session connects are held (oldest dropped beyond
-    // HELD_AUDIO_MAX_CHUNKS) and flushed to it once it is ready, so the
-    // speech of the swap isn't lost. Guarded by [audioLock]; [routeAudio]
-    // runs on the capture thread.
-    private val audioLock = Any()
-    private var audioSink: GeminiClient? = null
-    private var holdAudio = false
-    private val heldAudio = ArrayDeque<ByteArray>()
     // Bumped whenever a capture stops, so late callbacks of an old one are ignored.
     private var captureGeneration = 0
     // The current capture reported lasting silence (see connectedStatusText).
     private var audioSilent = false
 
+    /** Capture thread: hand a chunk to every link (each sends or holds it). */
     private fun routeAudio(pcm16: ByteArray) {
-        synchronized(audioLock) {
-            audioSink?.let {
-                it.sendAudio(pcm16)
-                return
-            }
-            if (!holdAudio) return
-            heldAudio.addLast(pcm16)
-            if (heldAudio.size > HELD_AUDIO_MAX_CHUNKS) heldAudio.removeFirst()
-        }
+        links.forEach { it.send(pcm16) }
     }
 
-    /** Send audio to [sink] from now on, flushing anything held back first. */
-    private fun attachAudio(sink: GeminiClient) {
-        synchronized(audioLock) {
-            while (heldAudio.isNotEmpty()) sink.sendAudio(heldAudio.removeFirst())
-            audioSink = sink
-            holdAudio = false
-        }
-    }
-
-    /** Stop sending audio; with [hold], keep it for the next session. */
-    private fun detachAudio(hold: Boolean) {
-        synchronized(audioLock) {
-            audioSink = null
-            holdAudio = hold
-            if (!hold) heldAudio.clear()
-        }
+    private fun stopLinks() {
+        val old = links
+        links = emptyList()
+        old.forEach { it.stop() }
     }
 
     private fun failPipeline(status: String, teardownProjectionGrant: Boolean = false) {
-        currentSessionId++
         running = false
         pipelineRunning = false
-        connectedAtMs = 0
-        resumptionHandle = null
-        cancelReconnect()
+        stopLinks()
         stopCapture()
         stopPlayer()
-        client?.stop()
-        client = null
         if (teardownProjectionGrant) teardownProjection()
         overlay?.setRunningState(false)
         setOverlayStatus(status, StatusKind.ERROR)
@@ -593,29 +553,22 @@ class LiveTranslateService : Service() {
     }
 
     private fun stopPipeline() {
-        currentSessionId++
         pendingCaptureResultCode = 0
         pendingCaptureResultData = null
-        connectedAtMs = 0
-        resumptionHandle = null
-        if (!running && client == null && capture == null) {
+        if (!running && links.isEmpty() && capture == null) {
             pipelineRunning = false
-            cancelReconnect()
             return
         }
         running = false
         pipelineRunning = false
-        cancelReconnect()
+        stopLinks()
         stopCapture()
         stopPlayer()
         // NOTE: mediaProjection is intentionally kept alive so a
-        // subsequent restart / toggle / reconnect can reuse the same
-        // grant without re-prompting the user. Once a projection is
-        // stopped its token becomes invalid (esp. Android 14+), so we
-        // only tear it down when the service is permanently stopped
-        // (see [teardownProjection]).
-        client?.stop()
-        client = null
+        // subsequent restart / toggle can reuse the same grant without
+        // re-prompting the user. Once a projection is stopped its token
+        // becomes invalid (esp. Android 14+), so we only tear it down when
+        // the service is permanently stopped (see [teardownProjection]).
         overlay?.setRunningState(false)
         setOverlayStatus(getString(R.string.status_stopped), StatusKind.IDLE)
         updateNotification(running = false)
@@ -626,7 +579,7 @@ class LiveTranslateService : Service() {
      * Permanently stop the cached [MediaProjection] and forget the grant
      * token. Called when the service is being destroyed (ACTION_STOP /
      * [onDestroy] / overlay close) — NOT on transient pipeline stops,
-     * so that restart / toggle / reconnect can reuse the live projection.
+     * so that restart / toggle can reuse the live projection.
      */
     private fun teardownProjection() {
         mediaProjection?.let {
@@ -643,10 +596,9 @@ class LiveTranslateService : Service() {
             stopPipeline()
             return
         }
-        // Restart after a disconnect / user pause: reuse the cached
+        // Restart after a failure / user pause: reuse the cached
         // MediaProjection token so system-audio mode survives the cycle
         // instead of silently starting the wrong audio source.
-        cancelReconnect()
         startPipelineWithCachedGrant()
     }
 
@@ -683,10 +635,10 @@ class LiveTranslateService : Service() {
      * MediaProjection grant when the user still wants system audio.
      *
      * Every start path — ACTION_START, direction toggle, overlay
-     * pause/resume, settings hot-restart, auto-reconnect — funnels through
-     * here so foreground promotion and failure handling are identical: a
-     * throw from either start step permanently fails the pipeline with the
-     * reason instead of crashing the surrounding coroutine.
+     * pause/resume, settings hot-restart — funnels through here so
+     * foreground promotion and failure handling are identical: a throw from
+     * either start step permanently fails the pipeline with the reason
+     * instead of crashing the surrounding coroutine.
      */
     private fun startPipelineWithCachedGrant() {
         val s = AppSettings.load(this)
@@ -772,11 +724,11 @@ class LiveTranslateService : Service() {
     @RequiresApi(Build.VERSION_CODES.Q)
     private fun startSystemCapture(cap: AudioCapture, resultCode: Int, data: Intent) {
         // Reuse a still-live MediaProjection when available so a restart
-        // / toggle / reconnect doesn't re-prompt the user. Once a
-        // projection is stopped its token becomes invalid (esp. on
-        // Android 14+), so we must never call getMediaProjection with a
-        // stale token — instead we keep the instance alive across
-        // transient stops (see [stopPipeline] / [teardownProjection]).
+        // / toggle doesn't re-prompt the user. Once a projection is stopped
+        // its token becomes invalid (esp. on Android 14+), so we must never
+        // call getMediaProjection with a stale token — instead we keep the
+        // instance alive across transient stops (see [stopPipeline] /
+        // [teardownProjection]).
         val mp = mediaProjection ?: run {
             val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
             @Suppress("DEPRECATION")
@@ -817,199 +769,57 @@ class LiveTranslateService : Service() {
         cap.startSystemAudio(record, srcRate, /* channels = */ 2)
     }
 
-    // ---------- gemini listener (forwards to overlay on main thread) ----------
+    // ---------- Live links (forward to the overlay on the main thread) ----------
 
-    private fun isCurrentSession(sessionId: Int): Boolean =
-        sessionId == currentSessionId
+    private val linkCallbacks = object : LiveLink.Callbacks {
+        override fun onStateChanged(link: LiveLink) {
+            if (!running) return
+            // Capture starts once the first link is ready and then keeps
+            // running; a link that isn't ready holds the audio meanwhile.
+            if (link.isConnected) startCapture()
+            refreshStatus()
+        }
 
-    private fun createClientListener(sessionId: Int) = object : GeminiClient.Listener {
-        override fun onInputTranscript(text: String) {
-            scope.launch {
-                if (isCurrentSession(sessionId)) {
-                    overlay?.setInput(text)
-                    TranscriptStore.append(TranscriptRecorder.Stream.ORIGINAL, text)
-                    publishState()
-                }
-            }
+        override fun onSessionStarted(link: LiveLink) {
+            // Text from the new session starts new transcript lines.
+            TranscriptStore.breakLines()
         }
-        override fun onOutputTranscript(text: String) {
-            scope.launch {
-                if (isCurrentSession(sessionId)) {
-                    overlay?.setOutput(text)
-                    TranscriptStore.append(TranscriptRecorder.Stream.TRANSLATION, text)
-                    publishState()
-                }
-            }
+
+        override fun onInputTranscript(link: LiveLink, text: String) {
+            if (!running) return
+            overlay?.setInput(text)
+            TranscriptStore.append(TranscriptRecorder.Stream.ORIGINAL, text)
+            publishState()
         }
-        override fun onAudioChunk(pcm16: ByteArray) {
-            // AudioTrack writes are blocking; do them on a dedicated thread
-            // (OkHttp dispatcher in this case) to avoid stalling the WS reader.
-            if (isCurrentSession(sessionId)) player?.enqueuePcm16(pcm16)
+
+        override fun onOutputTranscript(link: LiveLink, text: String) {
+            if (!running) return
+            overlay?.setOutput(text)
+            TranscriptStore.append(TranscriptRecorder.Stream.TRANSLATION, text)
+            publishState()
         }
-        override fun onInterrupted() {
+
+        override fun onAudioChunk(link: LiveLink, pcm16: ByteArray) {
+            // AudioTrack writes are blocking; the player's own thread does
+            // them, so the socket thread only queues.
+            player?.enqueuePcm16(pcm16)
+        }
+
+        override fun onInterrupted(link: LiveLink) {
             // The user talked over the model: anything still queued is stale
-            // and must not keep playing. Flush right here on the socket
+            // and must not keep playing. Flushed right here on the socket
             // thread (the player is thread-safe) — a flush posted to the main
             // thread could also wipe newer audio queued meanwhile.
-            if (isCurrentSession(sessionId)) player?.flush()
+            player?.flush()
         }
-        override fun onSessionResumptionHandle(handle: String) {
-            scope.launch {
-                if (isCurrentSession(sessionId)) {
-                    resumptionHandle = handle
-                }
-            }
-        }
-        override fun onGoAway() {
-            scope.launch {
-                if (!isCurrentSession(sessionId) || !running) return@launch
-                Log.w(TAG, "goAway — swapping to a fresh session before server expiry")
-                // The connection was healthy (the server grants ~10 minutes),
-                // so reset the backoff and swap immediately. Capture and
-                // playback keep running: audio recorded until the new session
-                // is ready is held and then flushed to it, so the swap loses
-                // no speech. A stale handle is fine: the new setup continues
-                // the session context.
-                reconnectAttempts = 0
-                connectedAtMs = 0
-                detachAudio(hold = true)
-                client?.stop()
-                client = null
-                try {
-                    startSession(settings ?: AppSettings.load(this@LiveTranslateService))
-                } catch (e: Exception) {
-                    Log.e(TAG, "session swap failed", e)
-                    failPipeline(
-                        getString(R.string.status_start_failed, e.message ?: e.javaClass.simpleName)
-                    )
-                }
-            }
-        }
-        override fun onSetupSent() {
-            scope.launch {
-                if (isCurrentSession(sessionId)) {
-                    setOverlayStatus(
-                        getString(R.string.status_session_setup),
-                        StatusKind.CONNECTING,
-                    )
-                }
-            }
-        }
-        override fun onConnected() {
-            scope.launch {
-                if (!isCurrentSession(sessionId)) return@launch
-                // Note when the connection became healthy; the reconnect
-                // counter is reset on disconnect only if the session lasted
-                // long enough (see onDisconnected).
-                connectedAtMs = SystemClock.elapsedRealtime()
-                // Capture may already be running (goAway swap) and silent.
-                setOverlayStatus(connectedStatusText(), StatusKind.CONNECTED)
-                // Audio goes to this session from now on (including what was
-                // held during a goAway swap); capture starts unless it is
-                // already running.
-                client?.let { attachAudio(it) }
-                startCapture()
-                if (isCurrentSession(sessionId) && running) {
-                    updateNotification(running = true)
-                }
-            }
-        }
-        override fun onDisconnected(reason: String, retryable: Boolean) {
-            scope.launch {
-                if (!isCurrentSession(sessionId)) return@launch
-                // A connection that stayed up for RECONNECT_STABLE_MS counts
-                // as healthy: reset the backoff so the next drop starts a
-                // fresh retry cycle. A session killed right after setup does
-                // not, bounding the total retry loop.
-                val connectedAt = connectedAtMs
-                connectedAtMs = 0
-                if (connectedAt > 0 &&
-                    SystemClock.elapsedRealtime() - connectedAt >= RECONNECT_STABLE_MS
-                ) {
-                    reconnectAttempts = 0
-                } else {
-                    // Dropped during or right after setup. If the resumed
-                    // context is the cause (say it outgrew the model's
-                    // window), resuming it again fails the same way, so the
-                    // next attempt starts a fresh session.
-                    resumptionHandle = null
-                }
-                val status = getString(R.string.status_disconnected, reason).take(80)
-                if (running) {
-                    // Unexpected disconnect — stop capture but keep the
-                    // overlay visible so the user sees the status.
-                    currentSessionId++
-                    running = false
-                    pipelineRunning = false
-                    stopCapture()
-                    stopPlayer()
-                    overlay?.setRunningState(false)
-                    if (retryable) {
-                        tryReconnect(reason)
-                    } else {
-                        // Permanent failure (bad key, rejected setup...):
-                        // stop for good instead of hammering the API.
-                        failPipeline(status)
-                    }
-                    LiveTileService.requestUpdate(applicationContext)
-                } else {
-                    setOverlayStatus(status, StatusKind.ERROR)
-                }
-                updateNotification(running = false)
-            }
-        }
-    }
 
-    // ---------- auto-reconnect ----------
-
-    /**
-     * Cancel any pending reconnect coroutine and reset the attempt counter.
-     * Called from [stopPipeline] and [togglePipeline] to ensure a clean
-     * slate for the next user-initiated start.
-     */
-    private fun cancelReconnect() {
-        reconnectJob?.cancel()
-        reconnectJob = null
-        reconnectAttempts = 0
-    }
-
-    /**
-     * Attempt to re-establish the WebSocket session after an unexpected
-     * disconnect. Uses exponential backoff (1s, 2s, 4s, 8s, 16s) and gives
-     * up after [MAX_RECONNECT_ATTEMPTS] tries — at that point the last
-     * disconnect [reason] is shown and the user must manually press Start.
-     *
-     * The cached MediaProjection token ([lastResultData]) is reused so
-     * system-audio mode survives the reconnect cycle.
-     */
-    private fun tryReconnect(reason: String) {
-        if (reconnectAttempts >= MAX_RECONNECT_ATTEMPTS) {
-            scope.launch {
-                setOverlayStatus(
-                    getString(R.string.status_reconnect_failed, reason),
-                    StatusKind.ERROR,
-                )
-            }
-            return
-        }
-        reconnectJob?.cancel()
-        val delayMs = RECONNECT_BASE_DELAY_MS shl reconnectAttempts
-        reconnectAttempts++
-        reconnectJob = scope.launch {
-            setOverlayStatus(
-                getString(
-                    R.string.status_reconnecting,
-                    delayMs / 1000, reconnectAttempts, MAX_RECONNECT_ATTEMPTS,
-                ),
-                StatusKind.CONNECTING,
-            )
-            delay(delayMs)
-            // Bail out if the user manually restarted or stopped while we
-            // were waiting.
-            if (running) return@launch
-            val s = AppSettings.load(this@LiveTranslateService)
-            if (s.apiKey.isBlank()) return@launch
-            startPipelineWithCachedGrant()
+        override fun onFailed(link: LiveLink, reason: String, retried: Boolean) {
+            if (!running) return
+            val status = getString(
+                if (retried) R.string.status_reconnect_failed else R.string.status_disconnected,
+                reason,
+            ).take(80)
+            failPipeline(status)
         }
     }
 
@@ -1116,12 +926,6 @@ class LiveTranslateService : Service() {
         private const val TAG = "LiveTranslateService"
         private const val CHANNEL_ID = "live_translate"
         private const val NOTIF_ID = 1
-        private const val MAX_RECONNECT_ATTEMPTS = 5
-        private const val RECONNECT_BASE_DELAY_MS = 1000L
-        /** A connection up at least this long resets the reconnect backoff. */
-        private const val RECONNECT_STABLE_MS = 10_000L
-        /** Audio held during a goAway swap: 50 chunks of 100 ms = 5 s. */
-        private const val HELD_AUDIO_MAX_CHUNKS = 50
 
         const val ACTION_START = "com.faqxd.livesub.android.START"
         const val ACTION_STOP = "com.faqxd.livesub.android.STOP"

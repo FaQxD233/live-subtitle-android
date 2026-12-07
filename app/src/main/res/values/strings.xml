@@ -26,6 +26,7 @@
     <string name="status_session_setup">Setting up session…</string>
     <string name="status_disconnected">Disconnected: %1$s</string>
     <string name="status_reconnecting">Reconnecting in %1$d s (attempt %2$d/%3$d)…</string>
+    <string name="status_reconnecting_now">Reconnecting…</string>
     <string name="status_reconnect_failed">Reconnect failed: %1$s</string>
     <string name="status_system_audio_permission">System audio permission required</string>
     <string name="status_capture_error">Capture error: %1$s</string>
