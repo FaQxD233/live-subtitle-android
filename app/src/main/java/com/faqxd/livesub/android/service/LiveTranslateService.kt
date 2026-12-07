@@ -266,8 +266,11 @@ class LiveTranslateService : Service() {
     }
 
     /**
-     * Toggle Live direction (a2b ↔ b2a), persist it, and force a pipeline
-     * restart so the new `translationConfig.targetLanguageCode` takes effect.
+     * Toggle Live direction (a2b ↔ b2a), persist it, and restart a running
+     * (or reconnecting) pipeline so the new
+     * `translationConfig.targetLanguageCode` takes effect. A paused or
+     * stopped pipeline stays that way, like the main screen's swap; the new
+     * direction applies on the next start.
      */
     private fun toggleDirection() {
         val s = AppSettings.load(this)
@@ -276,10 +279,10 @@ class LiveTranslateService : Service() {
         s.save(this)
         settings = s
         overlay?.refreshDirection(s)
-        Log.i(TAG, "toggleDirection: newDir=${s.liveDirection} — forcing pipeline restart")
-        // Force restart regardless of running state. Re-use the cached
-        // MediaProjection token if any, so system-audio mode doesn't need
-        // to re-prompt the user.
+        if (!running && reconnectJob == null) return
+        Log.i(TAG, "toggleDirection: newDir=${s.liveDirection} — restarting the pipeline")
+        // Re-use the cached MediaProjection token if any, so system-audio
+        // mode doesn't need to re-prompt the user.
         stopPipeline()
         scope.launch {
             delay(300)
