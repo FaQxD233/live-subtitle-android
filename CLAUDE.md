@@ -31,6 +31,14 @@
   `turnComplete`；`usageMetadata` 约每秒一条、输入输出各 25 token，是增量不是累计，
   看不出上下文大小。译文转写在 4 上仍是增量片段。本机到 Google 的 WebSocket 每
   10 到 230 秒会无关闭帧断开一次，测试脚本必须像 App 一样续接。
+- 4 的两路并行（2026-12-07 用 `live-api-demo/probe_two_way.py` 实测，两次结果一致：同一个
+  Key 同时开目标 `zh-CN` 和 `en` 两路，都设 `echoTargetLanguage=false`，推同一段系统 TTS
+  合成的中英交替对话）：两路都被接受；两路都转写全部输入（含自己不翻的那几句），时间
+  只差零点几秒；和说话人同语言的那一路之后保持安静，**但每次开始后的第一句会被它复述
+  一遍**；两路都**不间断地下发音频**（约每秒 1 秒，译文之间是静音，RMS 低于 0.01），
+  所以播放器只能混音，不能「一路播完再播另一路」，判断「正在说话」要看响度不能看有没有
+  数据。`usageMetadata` 形如 `{promptTokenCount: 25, responseTokenCount: 25, ...}`，
+  约每秒一条，是增量。
 - Live Translate 模型（`gemini-3.5-live-translate-preview`）的
   `generationConfig.responseModalities` **是摆设**（2026-10-19 用真实 API 实测）：
   `["TEXT"]` 会被正常接受（返回 `setupComplete`、无报错），但模型照样生成并持续
